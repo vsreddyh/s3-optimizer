@@ -129,6 +129,45 @@ test('same filter groups into one rule with sorted transitions', () => {
   assert.equal(rules[0].ID, 's3-optimizer-tier-1-2');
 });
 
+test('cross-filter ID collision throws', () => {
+  assert.throws(() => buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD', 1: 'STANDARD_IA', 2: 'GLACIER_IR' },
+    transitions: [
+      { tier: 1, days: 30, prefix: 'x' },
+      { tier: 2, days: 60, prefix: 'x' },
+      { tier: 1, days: 30, prefix: '2-x' },
+    ],
+  }), /duplicate rule ID/);
+});
+
+test('duplicate tier per filter and warming transitions throw', () => {
+  const tc = { 0: 'STANDARD', 1: 'STANDARD_IA', 2: 'GLACIER_IR' };
+  assert.throws(() => buildLifecycleRules({
+    tierClasses: tc, transitions: [{ tier: 1, days: 30 }, { tier: 1, days: 60 }],
+  }), /duplicate tier/);
+  assert.throws(() => buildLifecycleRules({
+    tierClasses: tc, transitions: [{ tier: 2, days: 30 }, { tier: 1, days: 60 }],
+  }), /warming/);
+  assert.throws(() => buildLifecycleRules({
+    tierClasses: tc, transitions: [{ tier: 1, days: 30 }, { tier: 1, days: 30, prefix: 'a' }, { tier: 1, days: 30 }],
+  }), /duplicate transition/);
+});
+
+test('abort opt-out and empty warning', () => {
+  const off = buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' },
+    transitions: [{ tier: 1, days: 1 }],
+    abortMultipartDays: false,
+  });
+  assert.equal(off.length, 1);
+  assert.ok(off.every((r) => r.ID !== 's3-optimizer-abort-multipart'));
+  const empty = buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' } });
+  assert.equal(empty.length, 1); // abort-only: applying replaces bucket config
+  assert.throws(() => buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD' }, abortMultipartDays: 'x',
+  }));
+});
+
 test('setLifecycle dryRun vs apply', async () => {
   const client = mockClient();
   const s3 = createS3Provider({ client, bucket: 'b' });

@@ -1,10 +1,13 @@
 // Lifecycle — age-based auto-transition without any worker.
 // Pure builder: transitions: [{ tier, days, prefix? }] grouped by filter
-// into one Rule per filter (canonical tier-down pattern), plus always-on
-// abort of incomplete multipart uploads (7 days).
-// Tier ids map through the same tierClasses as transition(), so tier 2+
-// needs explicit classes, matching the engine's positional-id rule.
-// Rule IDs are capped at 255 chars (S3 limit); over-long ids throw.
+// into one Rule per filter (canonical tier-down pattern: tiers must rise
+// strictly with days within a filter — warming transitions throw).
+// Abort of incomplete multipart uploads defaults to 7 days; pass
+// abortMultipartDays: false to omit it. WARNING: with no transitions and
+// no abort rule the builder returns [] — applying that still REPLACES the
+// bucket config (deletes existing rules). Tier ids map through the same
+// tierClasses as transition(), so tier 2+ needs explicit classes.
+// Rule IDs are unique across filters and capped at 255 chars (S3 limits).
 export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
@@ -13,7 +16,8 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
   }
   if (!Array.isArray(transitions)) throw new Error('bad transitions');
-  if (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1)
+  if (abortMultipartDays !== false
+    && (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1))
     throw new Error('bad abortMultipartDays');
   const seen = new Set();
   const byFilter = new Map();
@@ -32,14 +36,23 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     byFilter.get(fkey).steps.push({ tier: t.tier, days: t.days, cls: tierClasses[t.tier] });
   }
   const rules = [];
+  const ids = new Set(['s3-optimizer-abort-multipart']);
   for (const [fkey, group] of byFilter) {
     group.steps.sort((a, b) => a.days - b.days);
     const days = group.steps.map((s) => s.days);
     if (new Set(days).size !== days.length) throw new Error(`duplicate days for filter ${fkey || '(all)'}`);
+    const tiers = group.steps.map((s) => s.tier);
+    if (new Set(tiers).size !== tiers.length) throw new Error(`duplicate tier for filter ${fkey || '(all)'}`);
+    for (let i = 1; i < group.steps.length; i++) {
+      if (group.steps[i].tier <= group.steps[i - 1].tier)
+        throw new Error(`warming transition for filter ${fkey || '(all)'}`);
+    }
     const id = group.prefix
       ? `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}-${group.prefix}`
       : (group.steps.length === 1 && group.steps[0].tier === 1 ? 's3-optimizer-cold' : `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}`);
     if (id.length > 255) throw new Error('rule ID exceeds 255 chars');
+    if (ids.has(id)) throw new Error(`duplicate rule ID ${id}`);
+    ids.add(id);
     rules.push({
       ID: id,
       Status: 'Enabled',
@@ -47,12 +60,14 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
       Transitions: group.steps.map((s) => ({ Days: s.days, StorageClass: s.cls })),
     });
   }
-  rules.push({
-    ID: 's3-optimizer-abort-multipart',
-    Status: 'Enabled',
-    Filter: {},
-    AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortMultipartDays },
-  });
+  if (abortMultipartDays !== false) {
+    rules.push({
+      ID: 's3-optimizer-abort-multipart',
+      Status: 'Enabled',
+      Filter: {},
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortMultipartDays },
+    });
+  }
   return rules;
 }
 // S3 provider — executes tier moves via same-key CopyObject.
