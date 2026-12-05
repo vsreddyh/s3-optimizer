@@ -112,3 +112,19 @@ test('defaults cap at tier 1: tiers 3 needs custom function for tier 2', () => {
   );
   assert.deepEqual(custom, [{ key: 'a', bytes: 10, from: 0, to: 2 }]);
 });
+
+test('resolveTiers output feeds plan: array tiers reach tier 2', () => {
+  const tiers = resolveTiers(3);
+  const out = plan(
+    [{ key: 'a', age: 400, bytes: 10, currentTier: 0 }],
+    { tiers, tieringFunction: () => 2 }
+  );
+  assert.deepEqual(out, [{ key: 'a', bytes: 10, from: 0, to: 2 }]);
+});
+
+test('bad currentTier throws in analyze and plan', () => {
+  assert.throws(() => analyze([{ key: 'x', bytes: 10, currentTier: 1.5 }]));
+  assert.throws(() => analyze([{ key: 'x', bytes: 10, currentTier: 'hot' }]));
+  assert.throws(() => analyze([{ key: 'x', bytes: 10, currentTier: -1 }]));
+  assert.throws(() => plan([{ key: 'a', bytes: 10, age: 40, currentTier: 1.5 }], {}));
+});

@@ -42,11 +42,23 @@ function defaultCheck(file, config) {
   const kind = config.defaultFunction || 'age';
   const fn = defaultFunctions[kind] || defaultFunctions.age;
   const threshold = config.thresholds?.[kind] ?? 30;
-  const maxTier = (typeof config.tiers === 'number' ? config.tiers : 2) - 1;
+  const maxTier = tierCount(config) - 1;
   const wanted = fn(file, threshold);
   return wanted === 0 ? 0 : Math.min(1, maxTier);
 }
 
+function tierCount(config) {
+  const t = config.tiers;
+  if (Array.isArray(t)) return t.length;
+  if (typeof t === 'number') return t;
+  return 2;
+}
+
+function validTier(key, value) {
+  if (!Number.isInteger(value) || value < 0)
+    throw new Error(`bad tier for ${key}`);
+  return value;
+}
 function validBytes(key, value) {
   if (typeof value !== 'number' || !Number.isFinite(value))
     throw new Error(`bad bytes for ${key}`);
@@ -55,7 +67,7 @@ function validBytes(key, value) {
 }
 
 function clampTier(tier, config) {
-  const n = typeof config.tiers === 'number' ? config.tiers : 2;
+  const n = tierCount(config);
   if (!Number.isInteger(tier) || tier < 0) return 0;
   return Math.min(tier, n - 1);
 }
@@ -67,10 +79,11 @@ function clampTier(tier, config) {
 export function plan(files, config = {}) {
   return files.map((f) => {
     if (f.key == null) throw new Error('missing key');
+    const from = validTier(f.key, f.currentTier ?? 0);
     return {
       key: f.key,
       bytes: f.bytes,
-      from: f.currentTier ?? 0,
+      from,
       to: pickTier(f, config),
     };
   }).filter((p) => p.from !== p.to);
@@ -85,7 +98,7 @@ export function analyze(files) {
     const size = validBytes(f.key, f.bytes);
     total.count += 1;
     total.bytes += size;
-    const t = f.currentTier ?? 0;
+    const t = validTier(f.key, f.currentTier ?? 0);
     total.byTier[t] = (total.byTier[t] ?? 0) + size;
   }
   return total;
@@ -95,7 +108,7 @@ export function analyze(files) {
 // prices: $/GB/month per tier id. Default covers 2 tiers only — callers
 // with 3+ tiers MUST supply prices for every tier id, otherwise throws.
 // Throws on: tier with no price, unknown from/to tier, over-draw,
-// duplicate move key, missing or negative bytes.
+// duplicate move key, missing/non-finite/negative bytes, missing key.
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   const gb = (b) => b / 1000 ** 3; // decimal GB to match $/GB billing
   const costOf = (byTier) =>
