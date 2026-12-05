@@ -37,12 +37,21 @@ export const defaultFunctions = {
 };
 
 function defaultCheck(file, config) {
+  // NOTE: default functions are binary — they only ever return tier 0 or 1.
+  // With tiers: 3+, reaching tier 2+ requires a custom tieringFunction.
   const kind = config.defaultFunction || 'age';
   const fn = defaultFunctions[kind] || defaultFunctions.age;
   const threshold = config.thresholds?.[kind] ?? 30;
   const maxTier = (typeof config.tiers === 'number' ? config.tiers : 2) - 1;
   const wanted = fn(file, threshold);
   return wanted === 0 ? 0 : Math.min(1, maxTier);
+}
+
+function validBytes(key, value) {
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(`bad bytes for ${key}`);
+  if (value < 0) throw new Error(`negative bytes for ${key}`);
+  return value;
 }
 
 function clampTier(tier, config) {
@@ -54,13 +63,17 @@ function clampTier(tier, config) {
 // plan(): pure — list of { key, bytes, from, to }.
 // bytes passes through untouched: undefined stays undefined so report()
 // can throw on missing data instead of silently moving 0 bytes.
+// Throws on missing key.
 export function plan(files, config = {}) {
-  return files.map((f) => ({
-    key: f.key,
-    bytes: f.bytes,
-    from: f.currentTier ?? 0,
-    to: pickTier(f, config),
-  })).filter((p) => p.from !== p.to);
+  return files.map((f) => {
+    if (f.key == null) throw new Error('missing key');
+    return {
+      key: f.key,
+      bytes: f.bytes,
+      from: f.currentTier ?? 0,
+      to: pickTier(f, config),
+    };
+  }).filter((p) => p.from !== p.to);
 }
 
 // analyze(): pure bucket stats — no network.
@@ -68,11 +81,12 @@ export function plan(files, config = {}) {
 export function analyze(files) {
   const total = { count: 0, bytes: 0, byTier: {} };
   for (const f of files) {
-    if ((f.bytes ?? 0) < 0) throw new Error(`negative bytes for ${f.key}`);
+    if (f.key == null) throw new Error('missing key');
+    const size = validBytes(f.key, f.bytes);
     total.count += 1;
-    total.bytes += f.bytes ?? 0;
+    total.bytes += size;
     const t = f.currentTier ?? 0;
-    total.byTier[t] = (total.byTier[t] ?? 0) + (f.bytes ?? 0);
+    total.byTier[t] = (total.byTier[t] ?? 0) + size;
   }
   return total;
 }
@@ -92,11 +106,11 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   const after = { ...before.byTier };
   const seen = new Set();
   for (const m of moves) {
+    if (m.key == null) throw new Error('missing key');
     if (seen.has(m.key)) throw new Error(`duplicate move for ${m.key}`);
     seen.add(m.key);
     if (m.bytes == null) throw new Error(`missing bytes for ${m.key}`);
-    if (m.bytes < 0) throw new Error(`negative bytes for ${m.key}`);
-    const size = m.bytes;
+    const size = validBytes(m.key, m.bytes);
     if (!(m.from in after)) throw new Error(`unknown from-tier ${m.from}`);
     if (!(m.to in prices) && !(m.to in after)) throw new Error(`unknown to-tier ${m.to}`);
     if ((after[m.from] ?? 0) < size) throw new Error(`over-move from tier ${m.from}`);

@@ -87,3 +87,28 @@ test('missing bytes throw, negative bytes throw', () => {
   const r = report(before, [{ key: 'z', bytes: 0, from: 0, to: 1 }]);
   assert.equal(r.savings, 0);
 });
+
+test('non-finite bytes throw, missing key throws', () => {
+  assert.throws(() => analyze([{ key: 'x', bytes: '100', currentTier: 0 }]));
+  assert.throws(() => analyze([{ key: 'x', bytes: NaN, currentTier: 0 }]));
+  assert.throws(() => analyze([{ key: 'x', currentTier: 0 }]));
+  assert.throws(() => analyze([{ bytes: 10, currentTier: 0 }]));
+  const before = { count: 1, bytes: 100, byTier: { 0: 100 } };
+  assert.throws(() => report(before, [{ key: 'a', bytes: '40', from: 0, to: 1 }]));
+  assert.throws(() => report(before, [{ key: 'a', bytes: NaN, from: 0, to: 1 }]));
+  assert.throws(() => report(before, [{ bytes: 5, from: 0, to: 1 }]));
+  assert.throws(() => plan([{ age: 40, bytes: 10, currentTier: 0 }], {}));
+});
+
+test('defaults cap at tier 1: tiers 3 needs custom function for tier 2', () => {
+  const out = plan(
+    [{ key: 'a', age: 400, bytes: 10, currentTier: 0 }],
+    { tiers: 3, defaultFunction: 'age', thresholds: { age: 30 } }
+  );
+  assert.deepEqual(out, [{ key: 'a', bytes: 10, from: 0, to: 1 }]);
+  const custom = plan(
+    [{ key: 'a', age: 400, bytes: 10, currentTier: 0 }],
+    { tiers: 3, tieringFunction: () => 2 }
+  );
+  assert.deepEqual(custom, [{ key: 'a', bytes: 10, from: 0, to: 2 }]);
+});
