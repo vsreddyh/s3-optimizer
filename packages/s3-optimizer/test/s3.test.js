@@ -213,6 +213,23 @@ test('putPrepared wires tier decision into put', async () => {
   await assert.rejects(() => putPrepared(s3, prepared, 'nope', { dryRun: false }), /bad body/);
 });
 
+test('putPrepared allowlists storageClass itself', async () => {
+  const { putPrepared } = await import('../src/upload.js');
+  const lax = { put: async () => ({ applied: true }) };
+  const body = Buffer.from('x');
+  const sha = (await import('../src/upload.js')).prepareUpload({ key: 'a', bytes: body, fields: {}, config: {} }).sha256;
+  await assert.rejects(() => putPrepared(lax, { key: 'a', storageClass: 'TYPO', sha256: sha }, body, { dryRun: false }), /bad prepared storageClass/);
+  const ok = await putPrepared(lax, { key: 'a', storageClass: 'GLACIER_IR', sha256: sha }, body, { dryRun: false });
+  assert.equal(ok.applied, true);
+});
+
+test('tier 0 is always STANDARD everywhere', async () => {
+  const { prepareUpload } = await import('../src/upload.js');
+  assert.throws(() => prepareUpload({ key: 'a', bytes: Buffer.from('x'), fields: {}, config: {}, tierClasses: { 0: 'STANDARD_IA' } }), /tier 0 is always STANDARD/);
+  assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { 0: 'STANDARD_IA', 1: 'GLACIER_IR' } }), /tier 0 is always STANDARD/);
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD_IA' }, transitions: [] }), /tier 0 is always STANDARD/);
+});
+
 test('fields.key cannot override the target key', async () => {
   const { prepareUpload } = await import('../src/upload.js');
   const out = prepareUpload({

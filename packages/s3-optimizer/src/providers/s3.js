@@ -28,6 +28,8 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
     if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
   }
+  if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
+    throw new Error('tier 0 is always STANDARD');
   if (!Array.isArray(transitions)) throw new Error('bad transitions');
   if (abortMultipartDays !== false
     && (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1))
@@ -95,6 +97,10 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
 // e.g. { 0: 'STANDARD', 1: 'GLACIER_IR' }.
 // Our engine only decides tier numbers — never Intelligent-Tiering.
 
+// Tier 0 is always STANDARD everywhere: tier 0 means fastest, and no S3
+// API transitions *to* Standard. A custom tierClasses[0] is rejected so the
+// same mapping object behaves identically on upload, transition, and
+// lifecycle paths.
 export function createS3Provider(config = {}) {
   if (config == null || typeof config !== 'object' || Array.isArray(config))
     throw new Error('bad client');
@@ -107,6 +113,8 @@ export function createS3Provider(config = {}) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
     if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
   }
+  if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
+    throw new Error('tier 0 is always STANDARD');
   const classes = { ...tierClasses };
   return {
     bucket,

@@ -26,6 +26,8 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
   if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
     throw new Error('tier 0 is always STANDARD on upload');
   const tier = pickTier({ ...fields, key }, config);
+  // Tier 0 is always STANDARD on upload; a custom tierClasses[0] is rejected
+  // above, so this never silently substitutes.
   const storageClass = tier === 0 ? 'STANDARD' : tierClasses[tier];
   if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
     throw new Error(`bad class for tier ${tier}`);
@@ -39,16 +41,16 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
 // putPrepared(): the wired write path — takes prepareUpload()'s output so
 // the tier decision can't be dropped (calling provider.put() directly with
 // a default storageClass would land cold objects in STANDARD).
-// Validates prepared.key/storageClass itself (never relies on provider
-// defaults) and verifies sha256(body) matches prepared.sha256, so the
-// indexed hash always describes the stored bytes.
+// Validates prepared.key/storageClass itself (allowlisted, never relies on
+// provider defaults) and verifies sha256(body) matches prepared.sha256,
+// so the indexed hash always describes the stored bytes.
 // Returns provider.put() result ({ key, storageClass, applied }).
 export async function putPrepared(provider, prepared, body, { tags, dryRun } = {}) {
   if (provider == null || typeof provider.put !== 'function') throw new Error('bad provider');
   if (prepared == null || typeof prepared !== 'object' || Array.isArray(prepared))
     throw new Error('bad prepared upload');
   validKey(prepared.key);
-  if (typeof prepared.storageClass !== 'string' || !prepared.storageClass)
+  if (typeof prepared.storageClass !== 'string' || !UPLOAD_CLASSES.has(prepared.storageClass))
     throw new Error('bad prepared storageClass');
   if (!(body instanceof Uint8Array)) throw new Error('bad body');
   if (typeof prepared.sha256 !== 'string' || !prepared.sha256) throw new Error('bad prepared sha256');
