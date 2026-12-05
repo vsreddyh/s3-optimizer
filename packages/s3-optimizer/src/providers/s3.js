@@ -26,7 +26,7 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     throw new Error('bad tierClasses');
   for (const [tier, cls] of Object.entries(tierClasses)) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
-    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
+    if (typeof cls !== 'string' || !UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${tier}`);
   }
   if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
     throw new Error('tier 0 is always STANDARD');
@@ -111,7 +111,7 @@ export function createS3Provider(config = {}) {
     throw new Error('bad tierClasses');
   for (const [tier, cls] of Object.entries(tierClasses)) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
-    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
+    if (typeof cls !== 'string' || !UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${tier}`);
   }
   if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
     throw new Error('tier 0 is always STANDARD');
@@ -159,7 +159,6 @@ export function createS3Provider(config = {}) {
         if (typeof v !== 'string' || v.length > 256) throw new Error('bad tag');
       }
       if (dryRun !== false) return { key, storageClass, applied: false };
-      if (typeof client.putObject !== 'function') throw new Error('client cannot put');
       const Tagging = Object.entries(tags).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
       await client.putObject({
         Bucket: bucket,

@@ -64,6 +64,7 @@ test('bad constructor args and moves throw', () => {
   assert.throws(() => createS3Provider({ bucket: 'b' }), /bad client/);
   assert.throws(() => createS3Provider({ client: mockClient() }), /bad bucket/);
   assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { foo: 'X' } }));
+  assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { 0: 'STANDARD', 1: 'TYPO' } }), /bad class/);
   assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: null }));
 });
 
@@ -118,8 +119,7 @@ test('prototype keys do not bypass the class guard', async () => {
 
 test('transition validates target classes against known S3 classes', async () => {
   const client = mockClient();
-  const s3 = createS3Provider({ client, bucket: 'b', tierClasses: { 0: 'STANDARD', 1: 'TYPO' } });
-  await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 0, to: 1 }]), /bad class/);
+  assert.throws(() => createS3Provider({ client, bucket: 'b', tierClasses: { 0: 'STANDARD', 1: 'TYPO' } }), /bad class/);
 });
 
 test('transition allows warming back to tier 0 (STANDARD copy)', async () => {
