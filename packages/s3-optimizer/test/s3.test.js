@@ -123,6 +123,12 @@ test('put uploads with class and tags, strict dryRun', async () => {
 });
 
 test('package entry re-exports provider and builder', async () => {
+  const pkg = await import('../src/index.js');
+  assert.equal(typeof pkg.createS3Provider, 'function');
+  assert.equal(typeof pkg.buildLifecycleRules, 'function');
+  assert.equal(typeof pkg.prepareUpload, 'function');
+  assert.equal(typeof pkg.putPrepared, 'function');
+});
 
 test('putPrepared wires tier decision into put', async () => {
   const { putPrepared } = await import('../src/upload.js');
@@ -142,7 +148,26 @@ test('putPrepared wires tier decision into put', async () => {
   await assert.rejects(() => putPrepared(null, prepared, body), /bad provider/);
   await assert.rejects(() => putPrepared({}, prepared, body), /bad provider/);
   await assert.rejects(() => putPrepared(s3, null, body), /bad prepared/);
+  await assert.rejects(() => putPrepared(s3, [], body), /bad prepared/);
+  await assert.rejects(() => putPrepared(s3, { ...prepared, storageClass: '' }, body, { dryRun: false }), /bad prepared storageClass/);
+  await assert.rejects(() => putPrepared(s3, { key: '', storageClass: 'GLACIER_IR', sha256: prepared.sha256 }, body, { dryRun: false }), /bad key/);
+  await assert.rejects(() => putPrepared(s3, { ...prepared, sha256: 123 }, body, { dryRun: false }), /bad prepared sha256/);
+  await assert.rejects(() => putPrepared(s3, { ...prepared, sha256: '' }, body, { dryRun: false }), /bad prepared sha256/);
+  await assert.rejects(() => putPrepared(s3, { ...prepared, sha256: 'nope' }, body, { dryRun: false }), /body does not match/);
+  await assert.rejects(() => putPrepared(s3, prepared, Buffer.from('different'), { dryRun: false }), /body does not match/);
+  await assert.rejects(() => putPrepared(s3, prepared, 'nope', { dryRun: false }), /bad body/);
 });
+
+test('fields.key cannot override the target key', async () => {
+  const { prepareUpload } = await import('../src/upload.js');
+  const out = prepareUpload({
+    key: 'a', bytes: Buffer.from('x'),
+    fields: { key: 'b', age: 40 }, config: { defaultFunction: 'age', thresholds: { age: 30 } },
+  });
+  assert.equal(out.key, 'a');
+});
+
+test('package entry re-exports provider and builder', async () => {
   const pkg = await import('../src/index.js');
   assert.equal(typeof pkg.createS3Provider, 'function');
   assert.equal(typeof pkg.buildLifecycleRules, 'function');
