@@ -148,6 +148,26 @@ test('report validates before and to-tier', () => {
   ));
 });
 
+test('bad tier count throws, string tiers throw', () => {
+  for (const bad of [0, -1, 2.5, NaN, '3', [], null]) {
+    assert.throws(() => pickTier({ age: 1 }, { tiers: bad, tieringFunction: () => 0 }), `tiers=${JSON.stringify(bad)}`);
+  }
+  assert.throws(() => resolveTiers(0));
+  assert.throws(() => resolveTiers(-1));
+  assert.throws(() => resolveTiers(2.5));
+});
+
+test('bad prices throw, malformed before/moves throw', () => {
+  const before = { count: 1, bytes: 100, byTier: { 0: 100 } };
+  assert.throws(() => report(before, [], { 0: NaN, 1: 0.004 }));
+  assert.throws(() => report(before, [], { 0: Infinity, 1: 0.004 }));
+  assert.throws(() => report(before, [], { 0: -0.05, 1: 0.004 }));
+  assert.throws(() => report(before, [], { 0: '0.023', 1: 0.004 }));
+  assert.throws(() => report(before, [], null));
+  assert.throws(() => report({ count: 0, bytes: 0 }, []));
+  assert.throws(() => report({ count: 1, bytes: 10, byTier: { 0: 10 } }, undefined));
+});
+
 test('missing currentTier means tier 0 (documented)', () => {
   assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
   const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });
