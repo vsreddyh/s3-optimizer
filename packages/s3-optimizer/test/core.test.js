@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateEnv, resolveTiers, pickTier, plan } from '../src/index.js';
+import { validateEnv, resolveTiers, pickTier, plan, analyze, report } from '../src/index.js';
 
 test('env has no defaults — missing fields listed', () => {
   assert.deepEqual(validateEnv({}), ['bucket', 'accessKeyId', 'secretAccessKey', 'region']);
@@ -31,4 +31,22 @@ test('plan only lists moves', () => {
     { defaultFunction: 'age', thresholds: { age: 30 } }
   );
   assert.deepEqual(out, [{ key: 'a', from: 0, to: 1 }]);
+});
+
+test('analyze counts bytes by tier', () => {
+  const a = analyze([
+    { key: 'a', bytes: 100, currentTier: 0 },
+    { key: 'b', bytes: 200, currentTier: 1 },
+  ]);
+  assert.equal(a.count, 2);
+  assert.equal(a.bytes, 300);
+  assert.deepEqual(a.byTier, { 0: 100, 1: 200 });
+});
+
+test('report shows savings', () => {
+  const before = { count: 1, bytes: 1073741824, byTier: { 0: 1073741824 } };
+  const moves = [{ key: 'a', from: 0, to: 1, bytes: 1073741824 }];
+  const r = report(before, moves, { 0: 0.023, 1: 0.004 });
+  assert.ok(r.savings > 0);
+  assert.equal(r.after[1], 1073741824);
 });

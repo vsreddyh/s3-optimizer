@@ -59,3 +59,33 @@ export function plan(files, config = {}) {
     to: pickTier(f, config),
   })).filter((p) => p.from !== p.to);
 }
+
+// analyze(): pure bucket stats — no network.
+// files: [{ key, bytes, age, lastRead, lastEdited, currentTier }]
+export function analyze(files) {
+  const total = { count: 0, bytes: 0, byTier: {} };
+  for (const f of files) {
+    total.count += 1;
+    total.bytes += f.bytes ?? 0;
+    const t = f.currentTier ?? 0;
+    total.byTier[t] = (total.byTier[t] ?? 0) + (f.bytes ?? 0);
+  }
+  return total;
+}
+
+// report(): before/after bytes + projected monthly cost.
+// prices: $/GB/month per tier, e.g. { 0: 0.023, 1: 0.004 }
+export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
+  const gb = (b) => b / 1024 ** 3;
+  const costOf = (byTier) =>
+    Object.entries(byTier).reduce((s, [t, b]) => s + gb(b) * (prices[t] ?? 0), 0);
+  const after = { ...before.byTier };
+  for (const m of moves) {
+    const size = m.bytes ?? 0;
+    after[m.from] = (after[m.from] ?? 0) - size;
+    after[m.to] = (after[m.to] ?? 0) + size;
+  }
+  const beforeCost = costOf(before.byTier);
+  const afterCost = costOf(after);
+  return { before: before.byTier, after, beforeCost, afterCost, savings: beforeCost - afterCost };
+}
