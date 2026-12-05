@@ -340,8 +340,12 @@ test('setLifecycle validates rule transitions and filters', async () => {
   const s3 = createS3Provider({ client, bucket: 'b' });
   const bad = { ID: 'x', Status: 'Enabled', Filter: { Prefix: '' }, Transitions: [{ Days: 1, StorageClass: 'TYPO' }] };
   await assert.rejects(() => s3.setLifecycle([bad], { dryRun: false }), /bad transition class/);
-  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Filter: {} }], { dryRun: false }), /bad rule filter/);
-  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Filter: { Prefix: '' }, Transitions: [{ Days: 0, StorageClass: 'GLACIER_IR' }] }], { dryRun: false }), /bad transition days/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Status: 'Enabled', Filter: {} }], { dryRun: false }), /bad rule filter/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Status: 'Enabled', Filter: { Prefix: '' }, Transitions: [{ Days: 0, StorageClass: 'GLACIER_IR' }] }], { dryRun: false }), /bad transition days/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Filter: { Prefix: '' } }], { dryRun: false }), /bad rule status/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Status: 'Enabled', Filter: { Prefix: '' } }], { dryRun: false }), /no action/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Status: 'Enabled', Filter: { Prefix: '' }, Transitions: [] }], { dryRun: false }), /no action/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Status: 'Enabled', Filter: { Prefix: '' }, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 0 } }], { dryRun: false }), /bad abort rule/);
 });
 
 test('transition validates from tier', async () => {

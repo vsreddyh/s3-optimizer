@@ -143,12 +143,20 @@ export function createS3Provider(config = {}) {
       for (const r of rules) {
         if (r == null || typeof r !== 'object' || typeof r.ID !== 'string' || !r.ID)
           throw new Error('bad rule entry');
+        if (r.Status !== 'Enabled' && r.Status !== 'Disabled') throw new Error('bad rule status');
         if (r.Filter !== undefined
           && (r.Filter == null || typeof r.Filter !== 'object' || Array.isArray(r.Filter)
             || typeof r.Filter.Prefix !== 'string'))
           throw new Error('bad rule filter');
-        if (r.Transitions !== undefined) {
-          if (!Array.isArray(r.Transitions) || r.Transitions.length < 1) throw new Error('bad rule transitions');
+        const hasTransitions = Array.isArray(r.Transitions) && r.Transitions.length > 0;
+        const hasAbort = r.AbortIncompleteMultipartUpload !== undefined;
+        if (!hasTransitions && !hasAbort) throw new Error('rule has no action');
+        if (hasAbort) {
+          const a = r.AbortIncompleteMultipartUpload;
+          if (a == null || typeof a !== 'object' || !Number.isInteger(a.DaysAfterInitiation) || a.DaysAfterInitiation < 1)
+            throw new Error('bad abort rule');
+        }
+        if (hasTransitions) {
           for (const tr of r.Transitions) {
             if (tr == null || typeof tr !== 'object') throw new Error('bad transition');
             if (!Number.isInteger(tr.Days) || tr.Days < 1) throw new Error('bad transition days');
