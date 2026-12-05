@@ -1,0 +1,31 @@
+name: node-test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/**"
+      - "package.json"
+      - ".github/workflows/node-test.yml"
+  pull_request:
+    paths:
+      - "packages/**"
+      - "package.json"
+      - ".github/workflows/node-test.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: packages/s3-optimizer/package.json
+
+      - name: Run tests
+        run: npm test --workspace=s3-optimizer
