@@ -47,9 +47,36 @@ test('custom tier classes and unknown tier throw', async () => {
 });
 
 test('bad constructor args and moves throw', () => {
+  assert.throws(() => createS3Provider(), /bad client/);
   assert.throws(() => createS3Provider({ bucket: 'b' }), /bad client/);
   assert.throws(() => createS3Provider({ client: mockClient() }), /bad bucket/);
   assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { foo: 'X' } }));
+  assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: null }));
+});
+
+test('only explicit dryRun:false writes', async () => {
+  for (const dryRun of [undefined, null, 0, '', true]) {
+    const client = mockClient();
+    const s3 = createS3Provider({ client, bucket: 'b' });
+    const out = await s3.transition(moves, dryRun === undefined ? {} : { dryRun });
+    assert.equal(client.calls.length, 0, `dryRun=${JSON.stringify(dryRun)}`);
+    assert.equal(out[0].applied, false);
+  }
+});
+
+test('CopySource is URL-encoded per segment', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  await s3.transition([{ key: 'my file/a+b.txt', bytes: 1, from: 0, to: 1 }], { dryRun: false });
+  assert.equal(client.calls[0].CopySource, 'b/my%20file/a%2Bb.txt');
+});
+
+test('prototype keys do not bypass the class guard', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  for (const to of ['toString', 'constructor', '__proto__', 1.5, -1, NaN, '1']) {
+    await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 0, to }], { dryRun: true }), /no class/);
+  }
 });
 
 test('package entry re-exports provider', async () => {
