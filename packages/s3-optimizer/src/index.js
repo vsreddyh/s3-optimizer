@@ -36,27 +36,44 @@ export function resolveTiers(tiers) {
 // file: { age, lastRead, lastEdited, ...custom }
 // config: { defaultFunction: 'age' | 'lastRead' | 'lastEdited', thresholds, tiers, tieringFunction }
 export function pickTier(file, config = {}) {
+  if (file == null || typeof file !== 'object') throw new Error('bad file entry');
   if (typeof config.tieringFunction === 'function') {
     return clampTier(config.tieringFunction(file, config), config);
   }
   return clampTier(defaultCheck(file, config), config);
 }
 
+function numVar(key, name, value) {
+  if (value == null) return 0; // missing reads as 0 (documented default)
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(`bad ${name} for ${key}`);
+  return value;
+}
+
+function numThr(kind, value) {
+  if (value === undefined) return 30; // missing threshold defaults to 30
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw new Error(`bad threshold for ${kind}`);
+  return value;
+}
+
 export const defaultFunctions = {
-  age: (file, t) => (file.age ?? 0) > t ? 1 : 0,
-  lastRead: (file, t) => (file.lastRead ?? 0) > t ? 1 : 0,
-  lastEdited: (file, t) => (file.lastEdited ?? 0) > t ? 1 : 0,
+  age: (file, t) => numVar(file.key, 'age', file.age) > numThr('age', t) ? 1 : 0,
+  lastRead: (file, t) => numVar(file.key, 'lastRead', file.lastRead) > numThr('lastRead', t) ? 1 : 0,
+  lastEdited: (file, t) => numVar(file.key, 'lastEdited', file.lastEdited) > numThr('lastEdited', t) ? 1 : 0,
 };
 
 function defaultCheck(file, config) {
   // NOTE: default functions are binary — they only ever return tier 0 or 1.
   // With tiers: 3+, reaching tier 2+ requires a custom tieringFunction.
-  // Defaults: threshold 30 when config.thresholds[kind] missing; a missing
-  // variable reads as 0 (newborn / never read / never edited).
+  // Defaults: threshold 30 when config.thresholds[kind] missing (must be
+  // a finite number when present); a missing variable reads as 0
+  // (newborn / never read / never edited); present variables must be
+  // finite numbers.
   const kind = config.defaultFunction || 'age';
   const fn = defaultFunctions[kind];
   if (!fn) throw new Error(`unknown defaultFunction ${kind}`);
-  const threshold = config.thresholds?.[kind] ?? 30;
+  const threshold = numThr(kind, config.thresholds?.[kind]);
   const maxTier = tierCount(config) - 1;
   const wanted = fn(file, threshold);
   return wanted === 0 ? 0 : Math.min(1, maxTier);
@@ -111,9 +128,12 @@ function clampTier(tier, config) {
 // NOTE: missing currentTier means tier 0 (new/untiered file).
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
+  const seen = new Set();
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
+    seen.add(f.key);
     const from = validTier(f.key, f.currentTier ?? 0);
     return {
       key: f.key,
@@ -131,9 +151,12 @@ export function plan(files, config = {}) {
 export function analyze(files) {
   if (!Array.isArray(files)) throw new Error('bad files');
   const total = { count: 0, bytes: 0, byTier: {} };
+  const seen = new Set();
   for (const f of files) {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
+    seen.add(f.key);
     const size = validBytes(f.key, f.bytes);
     total.count += 1;
     total.bytes += size;
@@ -150,8 +173,8 @@ export function analyze(files) {
 // unknown/bad from/to tier, over-draw, duplicate move key,
 // missing/non-integer/negative bytes, bad/missing key,
 // malformed before/moves/count, before.bytes disagreeing with byTier sum.
-// Cost derives from byTier only; before.bytes must equal the tier sum when
-// present, and before.count is informational only (cost never uses it;
+// Cost derives from byTier only; before.bytes is required and must equal
+// the tier sum, and before.count is informational only (cost never uses it;
 // present count must still be a non-negative integer).
 // NOTE: missing currentTier means tier 0 (new/untiered file) in analyze
 // and plan. In report, moves carry explicit from/to (validated, never defaulted).
@@ -172,7 +195,8 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
     validBytes(`before tier ${t}`, b);
   }
   const tierSum = Object.values(before.byTier).reduce((s, b) => s + b, 0);
-  if (before.bytes != null && before.bytes !== tierSum) throw new Error('before.bytes disagrees with byTier');
+  if (before.bytes == null) throw new Error('missing before.bytes');
+  if (before.bytes !== tierSum) throw new Error('before.bytes disagrees with byTier');
   const gb = (b) => b / 1000 ** 3; // decimal GB to match $/GB billing
   const priceOf = (t) => {
     const p = prices[t];

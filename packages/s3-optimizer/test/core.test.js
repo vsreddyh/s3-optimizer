@@ -207,6 +207,37 @@ test('before.count validated, byTier null rejected', () => {
   assert.equal(r.beforeCost >= 0, true);
 });
 
+test('non-numeric variable or threshold throws', () => {
+  assert.throws(() => pickTier({ key: 'a', age: 'abc' }, { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => pickTier({ key: 'a', age: '100' }, { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => pickTier({ key: 'a', age: 1000 }, { defaultFunction: 'age', thresholds: { age: 'abc' } }));
+  assert.throws(() => pickTier({ key: 'a', age: NaN }, { defaultFunction: 'age', thresholds: { age: 30 } }));
+  // missing reads as 0 (documented): newborn stays tier 0
+  assert.equal(pickTier({ key: 'a' }, { defaultFunction: 'age', thresholds: { age: 30 } }), 0);
+  // missing threshold defaults to 30 (documented)
+  assert.equal(pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age' }), 0);
+  assert.equal(pickTier({ key: 'a', age: 40 }, { defaultFunction: 'age' }), 1);
+});
+
+test('pickTier rejects malformed file', () => {
+  assert.throws(() => pickTier(null, {}));
+  assert.throws(() => pickTier(undefined, {}));
+  assert.throws(() => pickTier('x', {}));
+});
+
+test('duplicate keys rejected in analyze and plan', () => {
+  const dup = [
+    { key: 'a', bytes: 10, age: 40, currentTier: 0 },
+    { key: 'a', bytes: 10, age: 40, currentTier: 0 },
+  ];
+  assert.throws(() => analyze(dup));
+  assert.throws(() => plan(dup, { defaultFunction: 'age', thresholds: { age: 30 } }));
+});
+
+test('before.bytes required', () => {
+  assert.throws(() => report({ count: 1, byTier: { 0: 10 } }, [], { 0: 0.023, 1: 0.004 }));
+});
+
 test('missing currentTier means tier 0 (documented)', () => {
   assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
   const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });
