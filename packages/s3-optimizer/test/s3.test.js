@@ -60,10 +60,35 @@ test('custom tier classes and unknown tier throw', async () => {
 
 test('bad constructor args and moves throw', () => {
   assert.throws(() => createS3Provider(), /bad client/);
+  assert.throws(() => createS3Provider(null), /bad client/);
   assert.throws(() => createS3Provider({ bucket: 'b' }), /bad client/);
   assert.throws(() => createS3Provider({ client: mockClient() }), /bad bucket/);
   assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { foo: 'X' } }));
   assert.throws(() => createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: null }));
+});
+
+test('put-only client constructs; transition demands copyObject even dry', async () => {
+  const s3 = createS3Provider({ client: { putObject: async () => ({}) }, bucket: 'b' });
+  await assert.rejects(() => s3.transition(moves), /cannot transition/);
+  await assert.rejects(() => s3.transition(moves, { dryRun: false }), /cannot transition/);
+});
+
+test('put checks client before dryRun', async () => {
+  const s3 = createS3Provider({ client: { copyObject: async () => ({}) }, bucket: 'b' });
+  await assert.rejects(() => s3.put({ key: 'a', body: Buffer.from('x') }), /cannot put/);
+});
+
+test('put and prepareUpload reject unknown storage classes', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  await assert.rejects(() => s3.put({ key: 'a', body: Buffer.from('x'), storageClass: 'TYPO' }), /bad storageClass/);
+  const std = await s3.put({ key: 'a', body: Buffer.from('x'), storageClass: 'STANDARD' });
+  assert.equal(std.applied, false);
+  const { prepareUpload } = await import('../src/upload.js');
+  assert.throws(() => prepareUpload({
+    key: 'a', bytes: Buffer.from('x'), fields: { age: 40 },
+    config: { tiers: 2, tieringFunction: () => 1 }, tierClasses: { 0: 'STANDARD', 1: 'TYPO' },
+  }), /bad class for tier 1/);
 });
 
 test('only explicit dryRun:false writes', async () => {
@@ -122,10 +147,8 @@ test('put uploads with class and tags, strict dryRun', async () => {
   await assert.rejects(() => createS3Provider({ client: noPut, bucket: 'b' }).put({ key: 'a', body }, { dryRun: false }), /cannot put/);
 });
 
-test('package entry re-exports provider and builder', async () => {
+test('package entry re-exports put helpers', async () => {
   const pkg = await import('../src/index.js');
-  assert.equal(typeof pkg.createS3Provider, 'function');
-  assert.equal(typeof pkg.buildLifecycleRules, 'function');
   assert.equal(typeof pkg.prepareUpload, 'function');
   assert.equal(typeof pkg.putPrepared, 'function');
 });
@@ -165,9 +188,14 @@ test('fields.key cannot override the target key', async () => {
     fields: { key: 'b', age: 40 }, config: { defaultFunction: 'age', thresholds: { age: 30 } },
   });
   assert.equal(out.key, 'a');
+  const keyed = prepareUpload({
+    key: 'a', bytes: Buffer.from('x'), fields: {},
+    config: { tiers: 2, tieringFunction: (f) => (f.key === 'a' ? 0 : 1) },
+  });
+  assert.equal(keyed.tier, 0); // tiered as 'a', not as any fields.key
 });
 
-test('package entry re-exports provider and builder', async () => {
+test('package entry re-exports everything', async () => {
   const pkg = await import('../src/index.js');
   assert.equal(typeof pkg.createS3Provider, 'function');
   assert.equal(typeof pkg.buildLifecycleRules, 'function');

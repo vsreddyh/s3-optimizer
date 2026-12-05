@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { pickTier, validKey } from './index.js';
+import { UPLOAD_CLASSES } from './providers/s3.js';
 
 // prepareUpload(): pure — hash, tier, and class for one file on write.
 // fields: { age, lastRead, lastEdited, ...custom } like plan() input.
@@ -18,7 +19,8 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
     throw new Error('bad tierClasses');
   const tier = pickTier({ ...fields, key }, config);
   const storageClass = tier === 0 ? 'STANDARD' : tierClasses[tier];
-  if (typeof storageClass !== 'string' || !storageClass) throw new Error(`no class for tier ${tier}`);
+  if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
+    throw new Error(`bad class for tier ${tier}`);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   return { key, sha256, tier, storageClass };
 }

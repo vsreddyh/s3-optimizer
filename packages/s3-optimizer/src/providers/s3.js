@@ -16,6 +16,11 @@ const TRANSITION_CLASSES = new Set([
   'STANDARD_IA', 'ONEZONE_IA', 'INTELLIGENT_TIERING',
   'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
 ]);
+// // Direct-upload classes (PutObject) — STANDARD allowed here, unlike transitions.
+export const UPLOAD_CLASSES = new Set([
+  'STANDARD', 'REDUCED_REDUNDANCY', 'STANDARD_IA', 'ONEZONE_IA',
+  'INTELLIGENT_TIERING', 'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
+]);
 export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
@@ -90,8 +95,11 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
 // e.g. { 0: 'STANDARD', 1: 'GLACIER_IR' }.
 // Our engine only decides tier numbers — never Intelligent-Tiering.
 
-export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
-  if (!client || typeof client.copyObject !== 'function') throw new Error('bad client');
+export function createS3Provider(config = {}) {
+  if (config == null || typeof config !== 'object' || Array.isArray(config))
+    throw new Error('bad client');
+  const { client, bucket, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = config;
+  if (!client || typeof client !== 'object') throw new Error('bad client');
   if (typeof bucket !== 'string' || !bucket) throw new Error('bad bucket');
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
@@ -130,9 +138,11 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
     // Only an explicit dryRun:false writes. Atomic single call.
     // body must be bytes (Buffer/Uint8Array); tags is { k: v } strings.
     async put({ key, body, storageClass = 'STANDARD', tags = {} } = {}, { dryRun = true } = {}) {
+      if (typeof client.putObject !== 'function') throw new Error('client cannot put');
       if (typeof key !== 'string' || !key) throw new Error('bad key');
       if (!(body instanceof Uint8Array)) throw new Error('bad body');
-      if (typeof storageClass !== 'string' || !storageClass) throw new Error('bad storageClass');
+      if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
+        throw new Error(`bad storageClass ${storageClass}`);
       if (tags == null || typeof tags !== 'object' || Array.isArray(tags)) throw new Error('bad tags');
       for (const [k, v] of Object.entries(tags)) {
         if (!k || typeof v !== 'string') throw new Error('bad tag');
@@ -157,6 +167,7 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
     // resume must diff against a fresh analyze().
     // Returns [{ key, from, to, storageClass, applied }].
     async transition(moves, { dryRun = true } = {}) {
+      if (typeof client.copyObject !== 'function') throw new Error('client cannot transition');
       if (!Array.isArray(moves)) throw new Error('bad moves');
       const out = [];
       for (const m of moves) {
