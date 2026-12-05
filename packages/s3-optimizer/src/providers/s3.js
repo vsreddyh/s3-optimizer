@@ -3,11 +3,19 @@
 // into one Rule per filter (canonical tier-down pattern: tiers must rise
 // strictly with days within a filter — warming transitions throw).
 // Abort of incomplete multipart uploads defaults to 7 days; pass
-// abortMultipartDays: false to omit it. WARNING: with no transitions and
-// no abort rule the builder returns [] — applying that still REPLACES the
-// bucket config (deletes existing rules). Tier ids map through the same
-// tierClasses as transition(), so tier 2+ needs explicit classes.
+// abortMultipartDays: false to omit it.
+// Tier ids map through the same tierClasses as transition(), so tier 2+ needs explicit classes.
 // Rule IDs are unique across filters and capped at 255 chars (S3 limits).
+// Abort-only output REPLACES the whole bucket config on apply (deletes
+// existing rules) — warned here, not just at setLifecycle. An empty []
+// (transitions: [] + abort off) is rejected by setLifecycle; to clear a
+// bucket use the AWS SDK directly.
+// Transition targets are allowlisted to the S3 waterfall (no STANDARD —
+// nothing transitions *to* Standard; tier 0 only ever appears as a source).
+const TRANSITION_CLASSES = new Set([
+  'STANDARD_IA', 'ONEZONE_IA', 'INTELLIGENT_TIERING',
+  'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
+]);
 export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
@@ -56,15 +64,19 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     rules.push({
       ID: id,
       Status: 'Enabled',
-      Filter: group.prefix ? { Prefix: group.prefix } : {},
-      Transitions: group.steps.map((s) => ({ Days: s.days, StorageClass: s.cls })),
+      // Whole-bucket is { Prefix: '' } — S3 rejects an empty Filter: {}.
+      Filter: { Prefix: group.prefix ?? '' },
+      Transitions: group.steps.map((s) => {
+        if (!TRANSITION_CLASSES.has(s.cls)) throw new Error(`bad class for tier ${s.tier}`);
+        return { Days: s.days, StorageClass: s.cls };
+      }),
     });
   }
   if (abortMultipartDays !== false) {
     rules.push({
       ID: 's3-optimizer-abort-multipart',
       Status: 'Enabled',
-      Filter: {},
+      Filter: { Prefix: '' },
       AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortMultipartDays },
     });
   }
@@ -92,10 +104,13 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
     bucket,
     tierClasses: { ...classes },
     // Lifecycle: rules from buildLifecycleRules(). Only explicit
-    // dryRun:false writes. WARNING: PutBucketLifecycleConfiguration REPLACES
-    // the whole bucket config — pre-existing rules not included here are
-    // deleted. Single Put call: atomic replace (succeeds or fails whole),
-    // unlike transition() which applies move-by-move.
+    // dryRun:false writes, via { putBucketLifecycleConfiguration } — a real
+    // v3 client needs wrapping, like copyObject:
+    //   { putBucketLifecycleConfiguration: (p) => s3.send(new PutBucketLifecycleConfigurationCommand(p)) }.
+    // WARNING: PutBucketLifecycleConfiguration REPLACES the whole bucket
+    // config — pre-existing rules not included here are deleted. Single Put
+    // call: atomic replace (succeeds or fails whole), unlike transition()
+    // which applies move-by-move.
     async setLifecycle(rules, { dryRun = true } = {}) {
       if (typeof client.putBucketLifecycleConfiguration !== 'function')
         throw new Error('client cannot set lifecycle');

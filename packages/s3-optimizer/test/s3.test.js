@@ -116,6 +116,29 @@ test('buildLifecycleRules validates everything', () => {
   assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'X' }, transitions: [{ tier: 1, days: 30, prefix: 'a' }, { tier: 2, days: 30, prefix: 'a' }] }, /duplicate days/));
 });
 
+test('whole-bucket Filter uses empty Prefix', () => {
+  const rules = buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' },
+    transitions: [{ tier: 1, days: 1 }],
+  });
+  assert.deepEqual(rules[0].Filter, { Prefix: '' });
+  assert.deepEqual(rules[1].Filter, { Prefix: '' });
+});
+
+test('transition StorageClass allowlisted to the S3 waterfall', () => {
+  for (const bad of ['X', 'STANDARD', '', 123]) {
+    assert.throws(() => buildLifecycleRules({
+      tierClasses: { 0: 'STANDARD', 1: bad }, transitions: [{ tier: 1, days: 1 }],
+    }), /bad class/);
+  }
+  for (const good of ['STANDARD_IA', 'ONEZONE_IA', 'INTELLIGENT_TIERING', 'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE']) {
+    const rules = buildLifecycleRules({
+      tierClasses: { 0: 'STANDARD', 1: good }, transitions: [{ tier: 1, days: 1 }],
+    });
+    assert.equal(rules[0].Transitions[0].StorageClass, good);
+  }
+});
+
 test('same filter groups into one rule with sorted transitions', () => {
   const rules = buildLifecycleRules({
     tierClasses: { 0: 'STANDARD', 1: 'STANDARD_IA', 2: 'GLACIER_IR' },
