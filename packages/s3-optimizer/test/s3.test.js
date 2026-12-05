@@ -123,6 +123,26 @@ test('put uploads with class and tags, strict dryRun', async () => {
 });
 
 test('package entry re-exports provider and builder', async () => {
+
+test('putPrepared wires tier decision into put', async () => {
+  const { putPrepared } = await import('../src/upload.js');
+  const client = mockClient();
+  const { createS3Provider } = await import('../src/providers/s3.js');
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const body = Buffer.from('hello');
+  const { prepareUpload } = await import('../src/upload.js');
+  const prepared = prepareUpload({ key: 'a', bytes: body, fields: { age: 40 }, config: { defaultFunction: 'age', thresholds: { age: 30 } } });
+  assert.equal(prepared.storageClass, 'GLACIER_IR');
+  const dry = await putPrepared(s3, prepared, body);
+  assert.equal(dry.applied, false);
+  assert.equal(client.puts.length, 0);
+  const live = await putPrepared(s3, prepared, body, { dryRun: false });
+  assert.equal(live.applied, true);
+  assert.equal(client.puts[0].StorageClass, 'GLACIER_IR');
+  await assert.rejects(() => putPrepared(null, prepared, body), /bad provider/);
+  await assert.rejects(() => putPrepared({}, prepared, body), /bad provider/);
+  await assert.rejects(() => putPrepared(s3, null, body), /bad prepared/);
+});
   const pkg = await import('../src/index.js');
   assert.equal(typeof pkg.createS3Provider, 'function');
   assert.equal(typeof pkg.buildLifecycleRules, 'function');
