@@ -17,6 +17,12 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
   if (fields == null || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('bad fields');
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
+  for (const [tier, cls] of Object.entries(tierClasses)) {
+    if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
+    if (typeof cls !== 'string' || !UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${tier}`);
+  }
+  if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
+    throw new Error('tier 0 is always STANDARD on upload');
   const tier = pickTier({ ...fields, key }, config);
   const storageClass = tier === 0 ? 'STANDARD' : tierClasses[tier];
   if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))

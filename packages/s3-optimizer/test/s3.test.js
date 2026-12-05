@@ -116,6 +116,23 @@ test('prototype keys do not bypass the class guard', async () => {
   }
 });
 
+test('transition validates target classes against known S3 classes', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b', tierClasses: { 0: 'STANDARD', 1: 'TYPO' } });
+  await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 0, to: 1 }]), /bad class/);
+});
+
+test('put enforces tag limits', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const body = Buffer.from('x');
+  const many = {};
+  for (let i = 0; i < 11; i++) many['k' + i] = 'v';
+  await assert.rejects(() => s3.put({ key: 'a', body, tags: many }), /too many tags/);
+  await assert.rejects(() => s3.put({ key: 'a', body, tags: { ['k'.repeat(129)]: 'v' } }), /bad tag/);
+  await assert.rejects(() => s3.put({ key: 'a', body, tags: { k: 'v'.repeat(257) } }), /bad tag/);
+});
+
 test('put uploads with class and tags, strict dryRun', async () => {
   const client = mockClient();
   const s3 = createS3Provider({ client, bucket: 'b' });

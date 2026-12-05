@@ -144,8 +144,11 @@ export function createS3Provider(config = {}) {
       if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
         throw new Error(`bad storageClass ${storageClass}`);
       if (tags == null || typeof tags !== 'object' || Array.isArray(tags)) throw new Error('bad tags');
-      for (const [k, v] of Object.entries(tags)) {
-        if (!k || typeof v !== 'string') throw new Error('bad tag');
+      const tagEntries = Object.entries(tags);
+      if (tagEntries.length > 10) throw new Error('too many tags');
+      for (const [k, v] of tagEntries) {
+        if (typeof k !== 'string' || !k || k.length > 128) throw new Error('bad tag');
+        if (typeof v !== 'string' || v.length > 256) throw new Error('bad tag');
       }
       if (dryRun !== false) return { key, storageClass, applied: false };
       if (typeof client.putObject !== 'function') throw new Error('client cannot put');
@@ -176,6 +179,10 @@ export function createS3Provider(config = {}) {
         if (!Number.isInteger(m.to) || m.to < 0 || !Object.hasOwn(classes, m.to))
           throw new Error(`no class for tier ${m.to}`);
         const cls = classes[m.to];
+        // Copies accept any real S3 class (unlike lifecycle transitions,
+        // which exclude STANDARD) — but typos must fail here, not at AWS.
+        if (!UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
+        if (!TRANSITION_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
         if (dryRun !== false) {
           out.push({ key: m.key, from: m.from, to: m.to, storageClass: cls, applied: false });
           continue;

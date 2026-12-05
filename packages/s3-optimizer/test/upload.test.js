@@ -28,3 +28,10 @@ test('prepareUpload validates everything', () => {
   });
   assert.equal(custom.storageClass, 'GLACIER_IR');
 });
+
+test('prepareUpload validates every tierClasses entry upfront', () => {
+  const hot = { key: 'a', bytes: buf('x'), fields: { age: 5 }, config: { defaultFunction: 'age', thresholds: { age: 30 } } };
+  assert.throws(() => prepareUpload({ ...hot, tierClasses: { foo: 'X' } }), /bad tier/);
+  assert.throws(() => prepareUpload({ ...hot, tierClasses: { 0: 'STANDARD', 1: 'TYPO' } }), /bad class/);
+  assert.throws(() => prepareUpload({ ...hot, tierClasses: { 0: 'STANDARD_IA' } }), /tier 0 is always STANDARD/);
+});
