@@ -110,6 +110,23 @@ test('buildLifecycleRules validates everything', () => {
   assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 1, days: 1 }], abortMultipartDays: 0 }));
   assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [null] }));
   assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 1, days: 1, prefix: '' }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: '' }, transitions: [{ tier: 1, days: 1 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 123 }, transitions: [{ tier: 1, days: 1 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'X' }, transitions: [{ tier: 1, days: 1 }, { tier: 1, days: 1 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'X' }, transitions: [{ tier: 1, days: 30, prefix: 'a' }, { tier: 2, days: 30, prefix: 'a' }] }, /duplicate days/));
+});
+
+test('same filter groups into one rule with sorted transitions', () => {
+  const rules = buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD', 1: 'STANDARD_IA', 2: 'GLACIER_IR' },
+    transitions: [{ tier: 2, days: 60 }, { tier: 1, days: 30 }],
+  });
+  assert.equal(rules.length, 2); // grouped rule + abort rule
+  assert.deepEqual(rules[0].Transitions, [
+    { Days: 30, StorageClass: 'STANDARD_IA' },
+    { Days: 60, StorageClass: 'GLACIER_IR' },
+  ]);
+  assert.equal(rules[0].ID, 's3-optimizer-tier-1-2');
 });
 
 test('setLifecycle dryRun vs apply', async () => {

@@ -1,15 +1,22 @@
 // Lifecycle — age-based auto-transition without any worker.
-// Pure builder: transitions: [{ tier, days, prefix? }] plus always-on
+// Pure builder: transitions: [{ tier, days, prefix? }] grouped by filter
+// into one Rule per filter (canonical tier-down pattern), plus always-on
 // abort of incomplete multipart uploads (7 days).
 // Tier ids map through the same tierClasses as transition(), so tier 2+
 // needs explicit classes, matching the engine's positional-id rule.
+// Rule IDs are capped at 255 chars (S3 limit); over-long ids throw.
 export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
+  for (const [tier, cls] of Object.entries(tierClasses)) {
+    if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
+    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
+  }
   if (!Array.isArray(transitions)) throw new Error('bad transitions');
   if (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1)
     throw new Error('bad abortMultipartDays');
-  const rules = [];
+  const seen = new Set();
+  const byFilter = new Map();
   for (const t of transitions) {
     if (t == null || typeof t !== 'object') throw new Error('bad transition entry');
     if (!Number.isInteger(t.tier) || t.tier < 1 || !Object.hasOwn(tierClasses, t.tier))
@@ -17,11 +24,27 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     if (!Number.isInteger(t.days) || t.days < 1) throw new Error('bad transition days');
     if (t.prefix !== undefined && (typeof t.prefix !== 'string' || !t.prefix))
       throw new Error('bad transition prefix');
+    const dupKey = `${t.prefix ?? ''}|${t.tier}|${t.days}`;
+    if (seen.has(dupKey)) throw new Error('duplicate transition');
+    seen.add(dupKey);
+    const fkey = t.prefix ?? '';
+    if (!byFilter.has(fkey)) byFilter.set(fkey, { prefix: t.prefix, steps: [] });
+    byFilter.get(fkey).steps.push({ tier: t.tier, days: t.days, cls: tierClasses[t.tier] });
+  }
+  const rules = [];
+  for (const [fkey, group] of byFilter) {
+    group.steps.sort((a, b) => a.days - b.days);
+    const days = group.steps.map((s) => s.days);
+    if (new Set(days).size !== days.length) throw new Error(`duplicate days for filter ${fkey || '(all)'}`);
+    const id = group.prefix
+      ? `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}-${group.prefix}`
+      : (group.steps.length === 1 && group.steps[0].tier === 1 ? 's3-optimizer-cold' : `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}`);
+    if (id.length > 255) throw new Error('rule ID exceeds 255 chars');
     rules.push({
-      ID: t.tier === 1 && !t.prefix ? 's3-optimizer-cold' : `s3-optimizer-tier-${t.tier}${t.prefix ? `-${t.prefix}` : ''}`,
+      ID: id,
       Status: 'Enabled',
-      Filter: t.prefix ? { Prefix: t.prefix } : {},
-      Transitions: [{ Days: t.days, StorageClass: tierClasses[t.tier] }],
+      Filter: group.prefix ? { Prefix: group.prefix } : {},
+      Transitions: group.steps.map((s) => ({ Days: s.days, StorageClass: s.cls })),
     });
   }
   rules.push({
@@ -54,7 +77,10 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
     bucket,
     tierClasses: { ...classes },
     // Lifecycle: rules from buildLifecycleRules(). Only explicit
-    // dryRun:false writes. Non-atomic like transition (single call).
+    // dryRun:false writes. WARNING: PutBucketLifecycleConfiguration REPLACES
+    // the whole bucket config — pre-existing rules not included here are
+    // deleted. Single Put call: atomic replace (succeeds or fails whole),
+    // unlike transition() which applies move-by-move.
     async setLifecycle(rules, { dryRun = true } = {}) {
       if (typeof client.putBucketLifecycleConfiguration !== 'function')
         throw new Error('client cannot set lifecycle');
