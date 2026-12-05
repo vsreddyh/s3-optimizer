@@ -14,15 +14,15 @@ test('tiers default to 2', () => {
 });
 
 test('default checks: age, lastRead, lastEdited', () => {
-  assert.equal(pickTier({ age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }), 1);
-  assert.equal(pickTier({ age: 5 }, { defaultFunction: 'age', thresholds: { age: 30 } }), 0);
-  assert.equal(pickTier({ lastRead: 40 }, { defaultFunction: 'lastRead', thresholds: { lastRead: 30 } }), 1);
-  assert.equal(pickTier({ lastEdited: 40 }, { defaultFunction: 'lastEdited', thresholds: { lastEdited: 30 } }), 1);
+  assert.equal(pickTier({ key: 'a', age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }), 1);
+  assert.equal(pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age', thresholds: { age: 30 } }), 0);
+  assert.equal(pickTier({ key: 'a', lastRead: 40 }, { defaultFunction: 'lastRead', thresholds: { lastRead: 30 } }), 1);
+  assert.equal(pickTier({ key: 'a', lastEdited: 40 }, { defaultFunction: 'lastEdited', thresholds: { lastEdited: 30 } }), 1);
 });
 
 test('custom function wins', () => {
   const custom = () => 1;
-  assert.equal(pickTier({ age: 1 }, { tieringFunction: custom }), 1);
+  assert.equal(pickTier({ key: 'a', age: 1 }, { tieringFunction: custom }), 1);
 });
 
 test('plan only lists moves', () => {
@@ -130,14 +130,14 @@ test('bad currentTier throws in analyze and plan', () => {
 });
 
 test('unknown defaultFunction throws, garbage custom function throws', () => {
-  assert.throws(() => pickTier({ age: 5 }, { defaultFunction: 'lastread' }));
-  assert.throws(() => pickTier({ age: 5 }, { defaultFunction: 'gae' }));
-  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => 1.5 }));
-  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => NaN }));
-  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => '2' }));
-  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => -1 }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { defaultFunction: 'lastread' }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { defaultFunction: 'gae' }));
+  assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: 3, tieringFunction: () => 1.5 }));
+  assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: 3, tieringFunction: () => NaN }));
+  assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: 3, tieringFunction: () => '2' }));
+  assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: 3, tieringFunction: () => -1 }));
   // high-but-valid still clamps down
-  assert.equal(pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => 99 }), 2);
+  assert.equal(pickTier({ key: 'a', age: 1 }, { tiers: 3, tieringFunction: () => 99 }), 2);
 });
 
 test('report validates before and to-tier', () => {
@@ -150,7 +150,7 @@ test('report validates before and to-tier', () => {
 
 test('bad tier count throws, string tiers throw', () => {
   for (const bad of [0, -1, 2.5, NaN, '3', [], null]) {
-    assert.throws(() => pickTier({ age: 1 }, { tiers: bad, tieringFunction: () => 0 }), `tiers=${JSON.stringify(bad)}`);
+    assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: bad, tieringFunction: () => 0 }), `tiers=${JSON.stringify(bad)}`);
   }
   assert.throws(() => resolveTiers(0));
   assert.throws(() => resolveTiers(-1));
@@ -159,7 +159,7 @@ test('bad tier count throws, string tiers throw', () => {
   assert.throws(() => resolveTiers(null));
   assert.throws(() => resolveTiers([]));
   assert.throws(() => resolveTiers([{ id: 5 }, { id: 99 }]));
-  assert.throws(() => pickTier({ age: 1 }, { tiers: [{ id: 5 }, { id: 99 }], tieringFunction: () => 0 }));
+  assert.throws(() => pickTier({ key: 'a', age: 1 }, { tiers: [{ id: 5 }, { id: 99 }], tieringFunction: () => 0 }));
 });
 
 test('bad prices throw, malformed before/moves throw', () => {
@@ -255,6 +255,15 @@ test('non-object config throws', () => {
   assert.throws(() => pickTier({ key: 'a', age: 40 }, null));
   assert.throws(() => pickTier({ key: 'a', age: 40 }, []));
   assert.throws(() => plan([{ key: 'a', bytes: 10, age: 40, currentTier: 0 }], null));
+});
+
+test('pickTier validates file and key', () => {
+  assert.throws(() => pickTier([], {}));
+  assert.throws(() => pickTier(Object.assign([], { key: 'a', age: 40 }),
+    { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => pickTier({ age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => pickTier({ key: '', age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => pickTier({ key: 123, age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }));
 });
 
 test('missing currentTier means tier 0 (documented)', () => {

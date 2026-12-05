@@ -43,7 +43,8 @@ function validConfig(config) {
 
 export function pickTier(file, config = {}) {
   validConfig(config);
-  if (file == null || typeof file !== 'object') throw new Error('bad file entry');
+  if (file == null || typeof file !== 'object' || Array.isArray(file)) throw new Error('bad file entry');
+  validKey(file.key);
   if (typeof config.tieringFunction === 'function') {
     return clampTier(config.tieringFunction(file, config), config);
   }
@@ -202,7 +203,8 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
     if (typeof p !== 'number' || !Number.isFinite(p) || p < 0)
       throw new Error(`bad price for tier ${t}`);
   }
-  // Cost derives from byTier only; before.bytes must agree when present.
+  // Cost derives from byTier only; before.bytes is required and must equal
+  // the tier sum.
   for (const [t, b] of Object.entries(before.byTier)) {
     validTier(`before tier ${t}`, Number(t));
     validBytes(`before tier ${t}`, b);
