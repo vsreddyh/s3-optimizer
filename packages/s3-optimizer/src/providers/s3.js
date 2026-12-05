@@ -1,3 +1,87 @@
+// Lifecycle — age-based auto-transition without any worker.
+// Pure builder: transitions: [{ tier, days, prefix? }] grouped by filter
+// into one Rule per filter (canonical tier-down pattern: tiers must rise
+// strictly with days within a filter — warming transitions throw).
+// Abort of incomplete multipart uploads defaults to 7 days; pass
+// abortMultipartDays: false to omit it.
+// Tier ids map through the same tierClasses as transition(), so tier 2+ needs explicit classes.
+// Rule IDs are unique across filters and capped at 255 chars (S3 limits).
+// Abort-only output REPLACES the whole bucket config on apply (deletes
+// existing rules) — warned here, not just at setLifecycle. An empty []
+// (transitions: [] + abort off) is rejected by setLifecycle; to clear a
+// bucket use the AWS SDK directly.
+// Transition targets are allowlisted to the S3 waterfall (no STANDARD —
+// nothing transitions *to* Standard; tier 0 only ever appears as a source).
+const TRANSITION_CLASSES = new Set([
+  'STANDARD_IA', 'ONEZONE_IA', 'INTELLIGENT_TIERING',
+  'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
+]);
+export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
+  if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
+    throw new Error('bad tierClasses');
+  for (const [tier, cls] of Object.entries(tierClasses)) {
+    if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
+    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
+  }
+  if (!Array.isArray(transitions)) throw new Error('bad transitions');
+  if (abortMultipartDays !== false
+    && (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1))
+    throw new Error('bad abortMultipartDays');
+  const seen = new Set();
+  const byFilter = new Map();
+  for (const t of transitions) {
+    if (t == null || typeof t !== 'object') throw new Error('bad transition entry');
+    if (!Number.isInteger(t.tier) || t.tier < 1 || !Object.hasOwn(tierClasses, t.tier))
+      throw new Error(`bad transition tier ${t?.tier}`);
+    if (!Number.isInteger(t.days) || t.days < 1) throw new Error('bad transition days');
+    if (t.prefix !== undefined && (typeof t.prefix !== 'string' || !t.prefix))
+      throw new Error('bad transition prefix');
+    const dupKey = `${t.prefix ?? ''}|${t.tier}|${t.days}`;
+    if (seen.has(dupKey)) throw new Error('duplicate transition');
+    seen.add(dupKey);
+    const fkey = t.prefix ?? '';
+    if (!byFilter.has(fkey)) byFilter.set(fkey, { prefix: t.prefix, steps: [] });
+    byFilter.get(fkey).steps.push({ tier: t.tier, days: t.days, cls: tierClasses[t.tier] });
+  }
+  const rules = [];
+  const ids = new Set(['s3-optimizer-abort-multipart']);
+  for (const [fkey, group] of byFilter) {
+    group.steps.sort((a, b) => a.days - b.days);
+    const days = group.steps.map((s) => s.days);
+    if (new Set(days).size !== days.length) throw new Error(`duplicate days for filter ${fkey || '(all)'}`);
+    const tiers = group.steps.map((s) => s.tier);
+    if (new Set(tiers).size !== tiers.length) throw new Error(`duplicate tier for filter ${fkey || '(all)'}`);
+    for (let i = 1; i < group.steps.length; i++) {
+      if (group.steps[i].tier <= group.steps[i - 1].tier)
+        throw new Error(`warming transition for filter ${fkey || '(all)'}`);
+    }
+    const id = group.prefix
+      ? `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}-${group.prefix}`
+      : (group.steps.length === 1 && group.steps[0].tier === 1 ? 's3-optimizer-cold' : `s3-optimizer-tier-${group.steps.map((s) => s.tier).join('-')}`);
+    if (id.length > 255) throw new Error('rule ID exceeds 255 chars');
+    if (ids.has(id)) throw new Error(`duplicate rule ID ${id}`);
+    ids.add(id);
+    rules.push({
+      ID: id,
+      Status: 'Enabled',
+      // Whole-bucket is { Prefix: '' } — S3 rejects an empty Filter: {}.
+      Filter: { Prefix: group.prefix ?? '' },
+      Transitions: group.steps.map((s) => {
+        if (!TRANSITION_CLASSES.has(s.cls)) throw new Error(`bad class for tier ${s.tier}`);
+        return { Days: s.days, StorageClass: s.cls };
+      }),
+    });
+  }
+  if (abortMultipartDays !== false) {
+    rules.push({
+      ID: 's3-optimizer-abort-multipart',
+      Status: 'Enabled',
+      Filter: { Prefix: '' },
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortMultipartDays },
+    });
+  }
+  return rules;
+}
 // S3 provider — executes tier moves via same-key CopyObject.
 // Client is injected as { copyObject(params) } so tests run offline.
 // A real AWS SDK v3 client has no .copyObject method — wrap it:
@@ -19,6 +103,29 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
   return {
     bucket,
     tierClasses: { ...classes },
+    // Lifecycle: rules from buildLifecycleRules(). Only explicit
+    // dryRun:false writes, via { putBucketLifecycleConfiguration } — a real
+    // v3 client needs wrapping, like copyObject:
+    //   { putBucketLifecycleConfiguration: (p) => s3.send(new PutBucketLifecycleConfigurationCommand(p)) }.
+    // WARNING: PutBucketLifecycleConfiguration REPLACES the whole bucket
+    // config — pre-existing rules not included here are deleted. Single Put
+    // call: atomic replace (succeeds or fails whole), unlike transition()
+    // which applies move-by-move.
+    async setLifecycle(rules, { dryRun = true } = {}) {
+      if (typeof client.putBucketLifecycleConfiguration !== 'function')
+        throw new Error('client cannot set lifecycle');
+      if (!Array.isArray(rules) || rules.length < 1) throw new Error('bad rules');
+      for (const r of rules) {
+        if (r == null || typeof r !== 'object' || typeof r.ID !== 'string' || !r.ID)
+          throw new Error('bad rule entry');
+      }
+      if (dryRun !== false) return { bucket, rules, applied: false };
+      await client.putBucketLifecycleConfiguration({
+        Bucket: bucket,
+        LifecycleConfiguration: { Rules: rules },
+      });
+      return { bucket, rules, applied: true };
+    },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
     // (missing, null, 0, "") stays dry, so mis-wired options can't write.
