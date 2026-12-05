@@ -126,6 +126,29 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
       });
       return { bucket, rules, applied: true };
     },
+    // put(): single-object upload with class + optional tags.
+    // Only an explicit dryRun:false writes. Atomic single call.
+    // body must be bytes (Buffer/Uint8Array); tags is { k: v } strings.
+    async put({ key, body, storageClass = 'STANDARD', tags = {} } = {}, { dryRun = true } = {}) {
+      if (typeof key !== 'string' || !key) throw new Error('bad key');
+      if (!(body instanceof Uint8Array)) throw new Error('bad body');
+      if (typeof storageClass !== 'string' || !storageClass) throw new Error('bad storageClass');
+      if (tags == null || typeof tags !== 'object' || Array.isArray(tags)) throw new Error('bad tags');
+      for (const [k, v] of Object.entries(tags)) {
+        if (!k || typeof v !== 'string') throw new Error('bad tag');
+      }
+      if (dryRun !== false) return { key, storageClass, applied: false };
+      if (typeof client.putObject !== 'function') throw new Error('client cannot put');
+      const Tagging = Object.entries(tags).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+      await client.putObject({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        StorageClass: storageClass,
+        ...(Tagging ? { Tagging } : {}),
+      });
+      return { key, storageClass, applied: true };
+    },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
     // (missing, null, 0, "") stays dry, so mis-wired options can't write.

@@ -5,15 +5,21 @@ import { createS3Provider, buildLifecycleRules } from '../src/providers/s3.js';
 function mockClient() {
   const calls = [];
   const puts = [];
+  const lifecycle = [];
   return {
     calls,
     puts,
+    lifecycle,
     async copyObject(params) {
       calls.push(params);
       return {};
     },
-    async putBucketLifecycleConfiguration(params) {
+    async putObject(params) {
       puts.push(params);
+      return {};
+    },
+    async putBucketLifecycleConfiguration(params) {
+      lifecycle.push(params);
       return {};
     },
   };
@@ -83,6 +89,37 @@ test('prototype keys do not bypass the class guard', async () => {
   for (const to of ['toString', 'constructor', '__proto__', 1.5, -1, NaN, '1']) {
     await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 0, to }], { dryRun: true }), /no class/);
   }
+});
+
+test('put uploads with class and tags, strict dryRun', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const body = Buffer.from('hi');
+  const dry = await s3.put({ key: 'a', body, storageClass: 'STANDARD', tags: { tier: '0' } });
+  assert.equal(dry.applied, false);
+  assert.equal(client.puts.length, 0);
+  const live = await s3.put({ key: 'a', body, storageClass: 'STANDARD', tags: { tier: '0' } }, { dryRun: false });
+  assert.equal(live.applied, true);
+  assert.deepEqual(client.puts[0], {
+    Bucket: 'b', Key: 'a', Body: body, StorageClass: 'STANDARD', Tagging: 'tier=0',
+  });
+  const untagged = await s3.put({ key: 'a', body }, { dryRun: false });
+  assert.ok(!('Tagging' in client.puts[1]));
+  assert.ok(untagged.applied);
+  await assert.rejects(() => s3.put({ key: '', body }, { dryRun: false }), /bad key/);
+  await assert.rejects(() => s3.put({ key: 'a', body: 'x' }, { dryRun: false }), /bad body/);
+  await assert.rejects(() => s3.put({ key: 'a', body, storageClass: '' }, { dryRun: false }), /bad storageClass/);
+  await assert.rejects(() => s3.put({ key: 'a', body, tags: { '': 'v' } }, { dryRun: false }), /bad tag/);
+  await assert.rejects(() => s3.put({ key: 'a', body, tags: { k: 1 } }, { dryRun: false }), /bad tag/);
+  for (const dryRun of [null, 0, '']) {
+    const c = mockClient();
+    const p = createS3Provider({ client: c, bucket: 'b' });
+    await p.put({ key: 'a', body }, { dryRun });
+    assert.equal(c.puts.length, 0);
+  }
+  const noPut = mockClient();
+  delete noPut.putObject;
+  await assert.rejects(() => createS3Provider({ client: noPut, bucket: 'b' }).put({ key: 'a', body }, { dryRun: false }), /cannot put/);
 });
 
 test('package entry re-exports provider and builder', async () => {
@@ -197,10 +234,10 @@ test('setLifecycle dryRun vs apply', async () => {
   const rules = buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' }, transitions: [{ tier: 1, days: 1 }] });
   const dry = await s3.setLifecycle(rules);
   assert.equal(dry.applied, false);
-  assert.equal(client.puts.length, 0);
+  assert.equal(client.lifecycle.length, 0);
   const live = await s3.setLifecycle(rules, { dryRun: false });
   assert.equal(live.applied, true);
-  assert.deepEqual(client.puts[0], { Bucket: 'b', LifecycleConfiguration: { Rules: rules } });
+  assert.deepEqual(client.lifecycle[0], { Bucket: 'b', LifecycleConfiguration: { Rules: rules } });
   await assert.rejects(() => s3.setLifecycle([], { dryRun: false }), /bad rules/);
   await assert.rejects(() => s3.setLifecycle([{ ID: '' }], { dryRun: false }), /bad rule/);
 });
