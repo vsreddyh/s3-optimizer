@@ -266,6 +266,39 @@ test('pickTier validates file and key', () => {
   assert.throws(() => pickTier({ key: 123, age: 40 }, { defaultFunction: 'age', thresholds: { age: 30 } }));
 });
 
+test('non-function tieringFunction throws, null/undefined means default', () => {
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { tieringFunction: 'foo' }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { tieringFunction: 123 }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { tieringFunction: [] }));
+  assert.equal(pickTier({ key: 'a', age: 40 },
+    { tieringFunction: null, defaultFunction: 'age', thresholds: { age: 30 } }), 1);
+  assert.equal(pickTier({ key: 'a', age: 40 },
+    { tieringFunction: undefined, defaultFunction: 'age', thresholds: { age: 30 } }), 1);
+});
+
+test('non-canonical byTier keys and price keys throw', () => {
+  for (const badTier of ['', '00', '0.0', ' 1', '1 ']) {
+    assert.throws(() => report({ count: 1, bytes: 10, byTier: { [badTier]: 10 } }, [],
+      { 0: 0.023, 1: 0.004 }), `byTier ${JSON.stringify(badTier)}`);
+  }
+  const before = { count: 1, bytes: 10, byTier: { 0: 10 } };
+  assert.throws(() => report(before, [], { 0: 0.023, 1: 0.004, foo: 0.01 }));
+  assert.throws(() => report(before, [], { 0: 0.023, '-1': 0.01 }));
+  assert.throws(() => report(before, [], { 0: 0.023, '1.5': 0.01 }));
+});
+
+test('missing defaultFunction means age (documented)', () => {
+  assert.equal(pickTier({ key: 'a', age: 40 }, {}), 1);
+  assert.equal(pickTier({ key: 'a', age: 40 }, { defaultFunction: null }), 1);
+  assert.equal(pickTier({ key: 'a', age: 5 }, {}), 0);
+});
+
+test('null count throws, missing count fine', () => {
+  assert.throws(() => report({ count: null, bytes: 10, byTier: { 0: 10 } }, [], { 0: 0.023 }));
+  const r = report({ bytes: 10, byTier: { 0: 10 } }, [], { 0: 0.023 });
+  assert.equal(r.beforeCost >= 0, true);
+});
+
 test('missing currentTier means tier 0 (documented)', () => {
   assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
   const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });

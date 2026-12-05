@@ -45,6 +45,8 @@ export function pickTier(file, config = {}) {
   validConfig(config);
   if (file == null || typeof file !== 'object' || Array.isArray(file)) throw new Error('bad file entry');
   validKey(file.key);
+  if (config.tieringFunction !== undefined && config.tieringFunction !== null
+    && typeof config.tieringFunction !== 'function') throw new Error('bad tieringFunction');
   if (typeof config.tieringFunction === 'function') {
     return clampTier(config.tieringFunction(file, config), config);
   }
@@ -79,6 +81,8 @@ function defaultCheck(file, config) {
   // non-object container throws). A missing variable reads as 0
   // (newborn / never read / never edited); present variables must be
   // finite numbers.
+  // NOTE: no defaultFunction means age (the default); null also means age.
+  // Any other unknown name throws (strict names).
   const kind = config.defaultFunction ?? 'age';
   const fn = defaultFunctions[kind];
   if (!fn) throw new Error(`unknown defaultFunction ${kind}`);
@@ -195,18 +199,21 @@ export function analyze(files) {
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   if (before == null || typeof before.byTier !== 'object' || before.byTier === null || Array.isArray(before.byTier))
     throw new Error('bad before.byTier');
-  if (before.count != null && (!Number.isInteger(before.count) || before.count < 0))
+  if (before.count !== undefined && (!Number.isInteger(before.count) || before.count < 0))
     throw new Error('bad before.count');
   if (!Array.isArray(moves)) throw new Error('bad moves');
   if (prices == null || typeof prices !== 'object' || Array.isArray(prices)) throw new Error('bad prices');
   for (const [t, p] of Object.entries(prices)) {
+    if (!/^(0|[1-9]\d*)$/.test(t)) throw new Error(`bad price tier ${t}`);
     if (typeof p !== 'number' || !Number.isFinite(p) || p < 0)
       throw new Error(`bad price for tier ${t}`);
   }
   // Cost derives from byTier only; before.bytes is required and must equal
   // the tier sum.
+  // Tier ids are canonical decimal strings: "0", "1", ... — "", "00",
+  // "0.0" and the like throw instead of missing their price later.
   for (const [t, b] of Object.entries(before.byTier)) {
-    validTier(`before tier ${t}`, Number(t));
+    if (!/^(0|[1-9]\d*)$/.test(t)) throw new Error(`bad tier ${t}`);
     validBytes(`before tier ${t}`, b);
   }
   const tierSum = Object.values(before.byTier).reduce((s, b) => s + b, 0);
