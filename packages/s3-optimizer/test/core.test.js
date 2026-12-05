@@ -155,6 +155,11 @@ test('bad tier count throws, string tiers throw', () => {
   assert.throws(() => resolveTiers(0));
   assert.throws(() => resolveTiers(-1));
   assert.throws(() => resolveTiers(2.5));
+  assert.throws(() => resolveTiers('3'));
+  assert.throws(() => resolveTiers(null));
+  assert.throws(() => resolveTiers([]));
+  assert.throws(() => resolveTiers([{ id: 5 }, { id: 99 }]));
+  assert.throws(() => pickTier({ age: 1 }, { tiers: [{ id: 5 }, { id: 99 }], tieringFunction: () => 0 }));
 });
 
 test('bad prices throw, malformed before/moves throw', () => {
@@ -166,6 +171,18 @@ test('bad prices throw, malformed before/moves throw', () => {
   assert.throws(() => report(before, [], null));
   assert.throws(() => report({ count: 0, bytes: 0 }, []));
   assert.throws(() => report({ count: 1, bytes: 10, byTier: { 0: 10 } }, undefined));
+  // unused-tier typo still throws (all prices validated upfront)
+  assert.throws(() => report(before, [], { 0: 0.023, 1: 0.004, 2: 'free' }));
+  // byTier array / null rejected; bytes mismatch rejected
+  assert.throws(() => report({ count: 1, bytes: 100, byTier: [] }, []));
+  assert.throws(() => report({ count: 0, bytes: 0, byTier: null }, []));
+  assert.throws(() => report({ count: 1, bytes: 999999, byTier: { 0: 10 } }, []));
+  // null entries and non-arrays
+  assert.throws(() => report(before, [null]));
+  assert.throws(() => analyze([null]));
+  assert.throws(() => analyze('nope'));
+  assert.throws(() => plan([null], {}));
+  assert.throws(() => plan(undefined, {}));
 });
 
 test('missing currentTier means tier 0 (documented)', () => {
