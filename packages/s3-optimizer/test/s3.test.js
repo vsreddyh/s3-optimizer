@@ -1,13 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createS3Provider } from '../src/providers/s3.js';
+import { createS3Provider, buildLifecycleRules } from '../src/providers/s3.js';
 
 function mockClient() {
   const calls = [];
+  const puts = [];
   return {
     calls,
+    puts,
     async copyObject(params) {
       calls.push(params);
+      return {};
+    },
+    async putBucketLifecycleConfiguration(params) {
+      puts.push(params);
       return {};
     },
   };
@@ -79,7 +85,43 @@ test('prototype keys do not bypass the class guard', async () => {
   }
 });
 
-test('package entry re-exports provider', async () => {
+test('package entry re-exports provider and builder', async () => {
   const pkg = await import('../src/index.js');
   assert.equal(typeof pkg.createS3Provider, 'function');
+  assert.equal(typeof pkg.buildLifecycleRules, 'function');
+});
+
+test('buildLifecycleRules: tier transition + abort rule', () => {
+  const rules = buildLifecycleRules({
+    tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' },
+    transitions: [{ tier: 1, days: 1 }],
+  });
+  assert.equal(rules.length, 2);
+  assert.deepEqual(rules[0].Transitions, [{ Days: 1, StorageClass: 'GLACIER_IR' }]);
+  assert.equal(rules[1].AbortIncompleteMultipartUpload.DaysAfterInitiation, 7);
+});
+
+test('buildLifecycleRules validates everything', () => {
+  assert.throws(() => buildLifecycleRules());
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: 'x' }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 0, days: 1 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 1, days: 1 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'X' }, transitions: [{ tier: 1, days: 0 }] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 1, days: 1 }], abortMultipartDays: 0 }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [null] }));
+  assert.throws(() => buildLifecycleRules({ tierClasses: { 0: 'STANDARD' }, transitions: [{ tier: 1, days: 1, prefix: '' }] }));
+});
+
+test('setLifecycle dryRun vs apply', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const rules = buildLifecycleRules({ tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' }, transitions: [{ tier: 1, days: 1 }] });
+  const dry = await s3.setLifecycle(rules);
+  assert.equal(dry.applied, false);
+  assert.equal(client.puts.length, 0);
+  const live = await s3.setLifecycle(rules, { dryRun: false });
+  assert.equal(live.applied, true);
+  assert.deepEqual(client.puts[0], { Bucket: 'b', LifecycleConfiguration: { Rules: rules } });
+  await assert.rejects(() => s3.setLifecycle([], { dryRun: false }), /bad rules/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: '' }], { dryRun: false }), /bad rule/);
 });

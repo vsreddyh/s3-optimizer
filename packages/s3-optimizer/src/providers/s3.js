@@ -1,3 +1,37 @@
+// Lifecycle — age-based auto-transition without any worker.
+// Pure builder: transitions: [{ tier, days, prefix? }] plus always-on
+// abort of incomplete multipart uploads (7 days).
+// Tier ids map through the same tierClasses as transition(), so tier 2+
+// needs explicit classes, matching the engine's positional-id rule.
+export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
+  if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
+    throw new Error('bad tierClasses');
+  if (!Array.isArray(transitions)) throw new Error('bad transitions');
+  if (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1)
+    throw new Error('bad abortMultipartDays');
+  const rules = [];
+  for (const t of transitions) {
+    if (t == null || typeof t !== 'object') throw new Error('bad transition entry');
+    if (!Number.isInteger(t.tier) || t.tier < 1 || !Object.hasOwn(tierClasses, t.tier))
+      throw new Error(`bad transition tier ${t?.tier}`);
+    if (!Number.isInteger(t.days) || t.days < 1) throw new Error('bad transition days');
+    if (t.prefix !== undefined && (typeof t.prefix !== 'string' || !t.prefix))
+      throw new Error('bad transition prefix');
+    rules.push({
+      ID: t.tier === 1 && !t.prefix ? 's3-optimizer-cold' : `s3-optimizer-tier-${t.tier}${t.prefix ? `-${t.prefix}` : ''}`,
+      Status: 'Enabled',
+      Filter: t.prefix ? { Prefix: t.prefix } : {},
+      Transitions: [{ Days: t.days, StorageClass: tierClasses[t.tier] }],
+    });
+  }
+  rules.push({
+    ID: 's3-optimizer-abort-multipart',
+    Status: 'Enabled',
+    Filter: {},
+    AbortIncompleteMultipartUpload: { DaysAfterInitiation: abortMultipartDays },
+  });
+  return rules;
+}
 // S3 provider — executes tier moves via same-key CopyObject.
 // Client is injected as { copyObject(params) } so tests run offline.
 // A real AWS SDK v3 client has no .copyObject method — wrap it:
@@ -19,6 +53,23 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
   return {
     bucket,
     tierClasses: { ...classes },
+    // Lifecycle: rules from buildLifecycleRules(). Only explicit
+    // dryRun:false writes. Non-atomic like transition (single call).
+    async setLifecycle(rules, { dryRun = true } = {}) {
+      if (typeof client.putBucketLifecycleConfiguration !== 'function')
+        throw new Error('client cannot set lifecycle');
+      if (!Array.isArray(rules) || rules.length < 1) throw new Error('bad rules');
+      for (const r of rules) {
+        if (r == null || typeof r !== 'object' || typeof r.ID !== 'string' || !r.ID)
+          throw new Error('bad rule entry');
+      }
+      if (dryRun !== false) return { bucket, rules, applied: false };
+      await client.putBucketLifecycleConfiguration({
+        Bucket: bucket,
+        LifecycleConfiguration: { Rules: rules },
+      });
+      return { bucket, rules, applied: true };
+    },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
     // (missing, null, 0, "") stays dry, so mis-wired options can't write.
