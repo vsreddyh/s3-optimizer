@@ -179,10 +179,11 @@ export function createS3Provider(config = {}) {
         if (!Number.isInteger(m.to) || m.to < 0 || !Object.hasOwn(classes, m.to))
           throw new Error(`no class for tier ${m.to}`);
         const cls = classes[m.to];
-        // Copies accept any real S3 class (unlike lifecycle transitions,
-        // which exclude STANDARD) — but typos must fail here, not at AWS.
+        // Copies accept any real S3 class including STANDARD: plan() emits
+        // warming moves back to tier 0 and they must apply. Lifecycle
+        // Transitions are the narrower set (no STANDARD) — enforced in
+        // buildLifecycleRules, not here. Typos still fail here, not at AWS.
         if (!UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
-        if (!TRANSITION_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
         if (dryRun !== false) {
           out.push({ key: m.key, from: m.from, to: m.to, storageClass: cls, applied: false });
           continue;

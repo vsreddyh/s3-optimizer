@@ -122,6 +122,21 @@ test('transition validates target classes against known S3 classes', async () =>
   await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 0, to: 1 }]), /bad class/);
 });
 
+test('transition allows warming back to tier 0 (STANDARD copy)', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const out = await s3.transition([{ key: 'a', bytes: 10, from: 1, to: 0 }], { dryRun: false });
+  assert.equal(out[0].storageClass, 'STANDARD');
+  assert.equal(out[0].applied, true);
+  assert.equal(client.calls[0].StorageClass, 'STANDARD');
+  // plan -> transition round-trip for a cooled file
+  const { plan } = await import('../src/index.js');
+  const moves = plan([{ key: 'a', bytes: 10, currentTier: 1, age: 5 }], { defaultFunction: 'age', thresholds: { age: 30 } });
+  assert.deepEqual(moves, [{ key: 'a', bytes: 10, from: 1, to: 0 }]);
+  const applied = await s3.transition(moves, { dryRun: false });
+  assert.equal(applied[0].applied, true);
+});
+
 test('put enforces tag limits', async () => {
   const client = mockClient();
   const s3 = createS3Provider({ client, bucket: 'b' });
