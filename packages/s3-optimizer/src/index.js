@@ -51,6 +51,8 @@ export const defaultFunctions = {
 function defaultCheck(file, config) {
   // NOTE: default functions are binary — they only ever return tier 0 or 1.
   // With tiers: 3+, reaching tier 2+ requires a custom tieringFunction.
+  // Defaults: threshold 30 when config.thresholds[kind] missing; a missing
+  // variable reads as 0 (newborn / never read / never edited).
   const kind = config.defaultFunction || 'age';
   const fn = defaultFunctions[kind];
   if (!fn) throw new Error(`unknown defaultFunction ${kind}`);
@@ -81,9 +83,14 @@ function validTier(key, value) {
   return value;
 }
 function validBytes(key, value) {
-  if (typeof value !== 'number' || !Number.isFinite(value))
+  if (!Number.isInteger(value) || value < 0)
     throw new Error(`bad bytes for ${key}`);
-  if (value < 0) throw new Error(`negative bytes for ${key}`);
+  return value;
+}
+
+function validKey(value) {
+  if (typeof value !== 'string' || value.length === 0)
+    throw new Error('bad key');
   return value;
 }
 
@@ -97,19 +104,20 @@ function clampTier(tier, config) {
 }
 
 // plan(): pure — list of { key, bytes, from, to }.
-// bytes passes through untouched: undefined stays undefined so report()
-// can throw on missing data instead of silently moving 0 bytes.
-// Throws on missing key or malformed entries (null/undefined/non-object).
+// bytes are validated here (fail fast) so every emitted move carries a
+// finite non-negative integer size; report() re-validates on receipt.
+// Throws on missing/non-string/empty key, malformed entries,
+// bad currentTier.
 // NOTE: missing currentTier means tier 0 (new/untiered file).
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
-    if (f.key == null) throw new Error('missing key');
+    validKey(f.key);
     const from = validTier(f.key, f.currentTier ?? 0);
     return {
       key: f.key,
-      bytes: f.bytes,
+      bytes: validBytes(f.key, f.bytes),
       from,
       to: pickTier(f, config),
     };
@@ -125,7 +133,7 @@ export function analyze(files) {
   const total = { count: 0, bytes: 0, byTier: {} };
   for (const f of files) {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
-    if (f.key == null) throw new Error('missing key');
+    validKey(f.key);
     const size = validBytes(f.key, f.bytes);
     total.count += 1;
     total.bytes += size;
@@ -140,14 +148,18 @@ export function analyze(files) {
 // with 3+ tiers MUST supply prices for every tier id, otherwise throws.
 // Throws on: tier with no/bad price (every entry in prices checked upfront),
 // unknown/bad from/to tier, over-draw, duplicate move key,
-// missing/non-finite/negative bytes, missing key, malformed before/moves,
-// before.bytes disagreeing with byTier sum.
-// NOTE: missing currentTier means tier 0 (new/untiered file) everywhere —
-// analyze and plan apply `?? 0` before validating. In report, moves carry
-// explicit from/to (validated, never defaulted).
+// missing/non-integer/negative bytes, bad/missing key,
+// malformed before/moves/count, before.bytes disagreeing with byTier sum.
+// Cost derives from byTier only; before.bytes must equal the tier sum when
+// present, and before.count is informational only (cost never uses it;
+// present count must still be a non-negative integer).
+// NOTE: missing currentTier means tier 0 (new/untiered file) in analyze
+// and plan. In report, moves carry explicit from/to (validated, never defaulted).
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
-  if (before == null || typeof before.byTier !== 'object' || Array.isArray(before.byTier))
+  if (before == null || typeof before.byTier !== 'object' || before.byTier === null || Array.isArray(before.byTier))
     throw new Error('bad before.byTier');
+  if (before.count != null && (!Number.isInteger(before.count) || before.count < 0))
+    throw new Error('bad before.count');
   if (!Array.isArray(moves)) throw new Error('bad moves');
   if (prices == null || typeof prices !== 'object' || Array.isArray(prices)) throw new Error('bad prices');
   for (const [t, p] of Object.entries(prices)) {
@@ -177,7 +189,7 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   const seen = new Set();
   for (const m of moves) {
     if (m == null || typeof m !== 'object') throw new Error('bad move entry');
-    if (m.key == null) throw new Error('missing key');
+    validKey(m.key);
     if (seen.has(m.key)) throw new Error(`duplicate move for ${m.key}`);
     seen.add(m.key);
     if (m.bytes == null) throw new Error(`missing bytes for ${m.key}`);

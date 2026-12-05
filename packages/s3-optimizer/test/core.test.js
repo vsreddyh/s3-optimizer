@@ -185,6 +185,28 @@ test('bad prices throw, malformed before/moves throw', () => {
   assert.throws(() => plan(undefined, {}));
 });
 
+test('plan validates bytes fail-fast', () => {
+  assert.throws(() => plan([{ key: 'a', age: 40, currentTier: 0 }], { defaultFunction: 'age', thresholds: { age: 30 } }));
+  assert.throws(() => plan([{ key: 'a', bytes: '100', age: 40, currentTier: 0 }], {}));
+  assert.throws(() => plan([{ key: 'a', bytes: NaN, age: 40, currentTier: 0 }], {}));
+  assert.throws(() => plan([{ key: 'a', bytes: 1.5, age: 40, currentTier: 0 }], {}));
+});
+
+test('keys must be non-empty strings', () => {
+  assert.throws(() => analyze([{ key: '', bytes: 10, currentTier: 0 }]));
+  assert.throws(() => plan([{ key: 123, bytes: 10, age: 40, currentTier: 0 }], {}));
+  assert.throws(() => report({ count: 1, bytes: 10, byTier: { 0: 10 } },
+    [{ key: '', bytes: 5, from: 0, to: 1 }]));
+});
+
+test('before.count validated, byTier null rejected', () => {
+  assert.throws(() => report({ count: 0, bytes: 0, byTier: null }, []));
+  assert.throws(() => report({ count: -1, bytes: 10, byTier: { 0: 10 } }, []));
+  assert.throws(() => report({ count: 1.5, bytes: 10, byTier: { 0: 10 } }, []));
+  const r = report({ count: 1, bytes: 10, byTier: { 0: 10 } }, []);
+  assert.equal(r.beforeCost >= 0, true);
+});
+
 test('missing currentTier means tier 0 (documented)', () => {
   assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
   const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });
