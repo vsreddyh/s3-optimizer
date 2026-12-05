@@ -51,11 +51,13 @@ function clampTier(tier, config) {
   return Math.min(tier, n - 1);
 }
 
-// plan(): pure — list of { key, bytes, from, to }
+// plan(): pure — list of { key, bytes, from, to }.
+// bytes passes through untouched: undefined stays undefined so report()
+// can throw on missing data instead of silently moving 0 bytes.
 export function plan(files, config = {}) {
   return files.map((f) => ({
     key: f.key,
-    bytes: f.bytes ?? 0,
+    bytes: f.bytes,
     from: f.currentTier ?? 0,
     to: pickTier(f, config),
   })).filter((p) => p.from !== p.to);
@@ -66,6 +68,7 @@ export function plan(files, config = {}) {
 export function analyze(files) {
   const total = { count: 0, bytes: 0, byTier: {} };
   for (const f of files) {
+    if ((f.bytes ?? 0) < 0) throw new Error(`negative bytes for ${f.key}`);
     total.count += 1;
     total.bytes += f.bytes ?? 0;
     const t = f.currentTier ?? 0;
@@ -75,9 +78,10 @@ export function analyze(files) {
 }
 
 // report(): before/after bytes + projected monthly cost.
-// prices: $/GB/month per tier id, e.g. { 0: 0.023, 1: 0.004 }.
-// Throws on a tier with no price entry instead of costing it at $0.
-// Throws on moves that over-draw a tier or reference unknown tiers.
+// prices: $/GB/month per tier id. Default covers 2 tiers only — callers
+// with 3+ tiers MUST supply prices for every tier id, otherwise throws.
+// Throws on: tier with no price, unknown from/to tier, over-draw,
+// duplicate move key, missing or negative bytes.
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   const gb = (b) => b / 1000 ** 3; // decimal GB to match $/GB billing
   const costOf = (byTier) =>
@@ -86,8 +90,13 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
       return s + gb(b) * prices[t];
     }, 0);
   const after = { ...before.byTier };
+  const seen = new Set();
   for (const m of moves) {
-    const size = m.bytes ?? 0;
+    if (seen.has(m.key)) throw new Error(`duplicate move for ${m.key}`);
+    seen.add(m.key);
+    if (m.bytes == null) throw new Error(`missing bytes for ${m.key}`);
+    if (m.bytes < 0) throw new Error(`negative bytes for ${m.key}`);
+    const size = m.bytes;
     if (!(m.from in after)) throw new Error(`unknown from-tier ${m.from}`);
     if (!(m.to in prices) && !(m.to in after)) throw new Error(`unknown to-tier ${m.to}`);
     if ((after[m.from] ?? 0) < size) throw new Error(`over-move from tier ${m.from}`);

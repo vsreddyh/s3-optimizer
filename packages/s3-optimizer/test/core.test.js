@@ -68,3 +68,22 @@ test('report throws on missing price, unknown tier, over-move', () => {
   const r = report(before, []);
   assert.notEqual(r.before, before.byTier); // copy, not alias
 });
+
+test('report throws on duplicate move key', () => {
+  const before = { count: 1, bytes: 100, byTier: { 0: 100 } };
+  const dup = [
+    { key: 'a', bytes: 40, from: 0, to: 1 },
+    { key: 'a', bytes: 40, from: 0, to: 1 },
+  ];
+  assert.throws(() => report(before, dup));
+});
+
+test('missing bytes throw, negative bytes throw', () => {
+  const before = { count: 1, bytes: 10, byTier: { 0: 10 } };
+  assert.throws(() => report(before, [{ key: 'a', from: 0, to: 1 }]));
+  assert.throws(() => report(before, [{ key: 'a', bytes: -5, from: 0, to: 1 }]));
+  assert.throws(() => analyze([{ key: 'x', bytes: -50, currentTier: 0 }]));
+  // 0-byte file is honest: listed, no effect, no error
+  const r = report(before, [{ key: 'z', bytes: 0, from: 0, to: 1 }]);
+  assert.equal(r.savings, 0);
+});
