@@ -1,0 +1,10 @@
+{
+  "name": "s3-optimizer",
+  "version": "0.1.0",
+  "description": "Auto-optimize S3 storage: numbered tiers, our own tiering logic, cross-cloud",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
