@@ -51,10 +51,11 @@ function clampTier(tier, config) {
   return Math.min(tier, n - 1);
 }
 
-// plan(): pure — list of { key, from, to }
+// plan(): pure — list of { key, bytes, from, to }
 export function plan(files, config = {}) {
   return files.map((f) => ({
     key: f.key,
+    bytes: f.bytes ?? 0,
     from: f.currentTier ?? 0,
     to: pickTier(f, config),
   })).filter((p) => p.from !== p.to);
@@ -74,18 +75,26 @@ export function analyze(files) {
 }
 
 // report(): before/after bytes + projected monthly cost.
-// prices: $/GB/month per tier, e.g. { 0: 0.023, 1: 0.004 }
+// prices: $/GB/month per tier id, e.g. { 0: 0.023, 1: 0.004 }.
+// Throws on a tier with no price entry instead of costing it at $0.
+// Throws on moves that over-draw a tier or reference unknown tiers.
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
-  const gb = (b) => b / 1024 ** 3;
+  const gb = (b) => b / 1000 ** 3; // decimal GB to match $/GB billing
   const costOf = (byTier) =>
-    Object.entries(byTier).reduce((s, [t, b]) => s + gb(b) * (prices[t] ?? 0), 0);
+    Object.entries(byTier).reduce((s, [t, b]) => {
+      if (!(t in prices)) throw new Error(`no price for tier ${t}`);
+      return s + gb(b) * prices[t];
+    }, 0);
   const after = { ...before.byTier };
   for (const m of moves) {
     const size = m.bytes ?? 0;
-    after[m.from] = (after[m.from] ?? 0) - size;
+    if (!(m.from in after)) throw new Error(`unknown from-tier ${m.from}`);
+    if (!(m.to in prices) && !(m.to in after)) throw new Error(`unknown to-tier ${m.to}`);
+    if ((after[m.from] ?? 0) < size) throw new Error(`over-move from tier ${m.from}`);
+    after[m.from] -= size;
     after[m.to] = (after[m.to] ?? 0) + size;
   }
   const beforeCost = costOf(before.byTier);
   const afterCost = costOf(after);
-  return { before: before.byTier, after, beforeCost, afterCost, savings: beforeCost - afterCost };
+  return { before: { ...before.byTier }, after, beforeCost, afterCost, savings: beforeCost - afterCost };
 }

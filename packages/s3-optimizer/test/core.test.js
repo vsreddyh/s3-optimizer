@@ -27,10 +27,10 @@ test('custom function wins', () => {
 
 test('plan only lists moves', () => {
   const out = plan(
-    [{ key: 'a', age: 40, currentTier: 0 }, { key: 'b', age: 5, currentTier: 0 }],
+    [{ key: 'a', age: 40, bytes: 50, currentTier: 0 }, { key: 'b', age: 5, bytes: 60, currentTier: 0 }],
     { defaultFunction: 'age', thresholds: { age: 30 } }
   );
-  assert.deepEqual(out, [{ key: 'a', from: 0, to: 1 }]);
+  assert.deepEqual(out, [{ key: 'a', bytes: 50, from: 0, to: 1 }]);
 });
 
 test('analyze counts bytes by tier', () => {
@@ -44,9 +44,27 @@ test('analyze counts bytes by tier', () => {
 });
 
 test('report shows savings', () => {
-  const before = { count: 1, bytes: 1073741824, byTier: { 0: 1073741824 } };
-  const moves = [{ key: 'a', from: 0, to: 1, bytes: 1073741824 }];
+  const before = { count: 1, bytes: 1000000000, byTier: { 0: 1000000000 } };
+  const moves = [{ key: 'a', bytes: 1000000000, from: 0, to: 1 }];
   const r = report(before, moves, { 0: 0.023, 1: 0.004 });
   assert.ok(r.savings > 0);
-  assert.equal(r.after[1], 1073741824);
+  assert.equal(r.after[1], 1000000000);
+});
+
+test('end to end: analyze -> plan -> report has real savings', () => {
+  const files = [{ key: 'a', bytes: 1000000000, age: 40, currentTier: 0 }];
+  const before = analyze(files);
+  const moves = plan(files, { defaultFunction: 'age', thresholds: { age: 30 } });
+  const r = report(before, moves);
+  assert.ok(r.savings > 0);
+  assert.equal(r.after[0], 0);
+  assert.equal(r.after[1], 1000000000);
+});
+
+test('report throws on missing price, unknown tier, over-move', () => {
+  const before = { count: 1, bytes: 10, byTier: { 0: 10 } };
+  assert.throws(() => report(before, [{ key: 'a', bytes: 10, from: 0, to: 2 }], { 0: 0.023 }));
+  assert.throws(() => report(before, [{ key: 'a', bytes: 99, from: 0, to: 1 }]));
+  const r = report(before, []);
+  assert.notEqual(r.before, before.byTier); // copy, not alias
 });
