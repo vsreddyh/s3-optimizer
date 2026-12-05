@@ -148,7 +148,7 @@ export function createS3Provider(config = {}) {
             || typeof r.Filter.Prefix !== 'string'))
           throw new Error('bad rule filter');
         if (r.Transitions !== undefined) {
-          if (!Array.isArray(r.Transitions)) throw new Error('bad rule transitions');
+          if (!Array.isArray(r.Transitions) || r.Transitions.length < 1) throw new Error('bad rule transitions');
           for (const tr of r.Transitions) {
             if (tr == null || typeof tr !== 'object') throw new Error('bad transition');
             if (!Number.isInteger(tr.Days) || tr.Days < 1) throw new Error('bad transition days');
@@ -205,8 +205,8 @@ export function createS3Provider(config = {}) {
         const cls = classes[m.to];
         // Copies accept any real S3 class including STANDARD: plan() emits
         // warming moves back to tier 0 and they must apply. Lifecycle
-        // Transitions are the narrower set (no STANDARD) — enforced in
-        // buildLifecycleRules, not here. Typos still fail here, not at AWS.
+        // Transitions are the narrower set (no STANDARD or REDUCED_REDUNDANCY)
+        // — enforced in buildLifecycleRules, not here. Typos still fail here, not at AWS.
         if (!UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
         if (dryRun !== false) {
           out.push({ key: m.key, from: m.from, to: m.to, storageClass: cls, applied: false });

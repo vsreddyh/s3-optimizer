@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { pickTier, validKey } from './index.js';
-import { UPLOAD_CLASSES, validTags } from './providers/s3.js';
+import { pickTier, validKey, tierCount } from './index.js';
+import { UPLOAD_CLASSES, normalizeTierClasses, validTags } from './providers/s3.js';
 
 // prepareUpload(): pure — hash, tier, and class for one file on write.
 // fields: { age, lastRead, lastEdited, ...custom } like plan() input.
@@ -17,18 +17,16 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
   validKey(key);
   if (!(bytes instanceof Uint8Array)) throw new Error('bad bytes');
   if (fields == null || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('bad fields');
-  if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
-    throw new Error('bad tierClasses');
-  for (const [tier, cls] of Object.entries(tierClasses)) {
-    if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
-    if (typeof cls !== 'string' || !UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${tier}`);
+  const classes = normalizeTierClasses(tierClasses);
+  // Fail fast when the mapping does not cover every tier the config can
+  // pick: same mapping must work for hot files and cold files alike.
+  const n = tierCount({ tiers: config.tiers });
+  for (let i = 0; i < n; i++) {
+    if (!Object.hasOwn(classes, i)) throw new Error(`no class for tier ${i}`);
   }
-  if (tierClasses[0] !== undefined && tierClasses[0] !== 'STANDARD')
-    throw new Error('tier 0 is always STANDARD on upload');
   const tier = pickTier({ ...fields, key }, config);
-  // Tier 0 is always STANDARD on upload; a custom tierClasses[0] is rejected
-  // above, so this never silently substitutes.
-  const storageClass = tier === 0 ? 'STANDARD' : tierClasses[tier];
+  // Tier 0 is always STANDARD on upload (enforced in normalizeTierClasses).
+  const storageClass = tier === 0 ? 'STANDARD' : classes[tier];
   if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
     throw new Error(`bad class for tier ${tier}`);
   const sha256 = createHash('sha256').update(bytes).digest('hex');

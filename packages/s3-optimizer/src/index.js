@@ -98,7 +98,7 @@ function defaultCheck(file, config) {
   return wanted === 0 ? 0 : Math.min(1, maxTier);
 }
 
-function tierCount(config) {
+export function tierCount(config) {
   const t = config.tiers;
   if (t === undefined) return 2;
   if (Array.isArray(t)) {
