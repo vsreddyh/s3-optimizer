@@ -35,3 +35,14 @@ test('prepareUpload validates every tierClasses entry upfront', () => {
   assert.throws(() => prepareUpload({ ...hot, tierClasses: { 0: 'STANDARD', 1: 'TYPO' } }), /bad class/);
   assert.throws(() => prepareUpload({ ...hot, tierClasses: { 0: 'STANDARD_IA' } }), /tier 0 is always STANDARD/);
 });
+
+test('same bytes different keys share sha256 but need separate puts', () => {
+  const a = prepareUpload({ key: 'a', bytes: buf('same'), fields: { age: 5 }, config: {} });
+  const b = prepareUpload({ key: 'b', bytes: buf('same'), fields: { age: 5 }, config: {} });
+  assert.equal(a.sha256, b.sha256);
+  assert.notEqual(a.key, b.key);
+});
+
+test('count-bytes and body-bytes are not interchangeable', () => {
+  assert.throws(() => prepareUpload({ key: 'a', bytes: 10, fields: {}, config: {} }), /bad bytes/);
+});

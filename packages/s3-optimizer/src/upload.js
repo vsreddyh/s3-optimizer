@@ -9,8 +9,10 @@ import { UPLOAD_CLASSES } from './providers/s3.js';
 // Returns { key, sha256, tier, storageClass }.
 // DEDUPE IS THE CALLER'S JOB: this function never sees other files, so
 // the caller MUST look sha256 up in its own index and skip put() on a hit,
-// otherwise the same bytes are stored twice. Use putPrepared() below to
-// keep the tier decision and the actual write in one call.
+// and the hit only counts for the SAME key: equal bytes under a different
+// key still need their own put, and a tags/storageClass-only change needs a
+// re-put even when sha256 matches. Use putPrepared() below to keep the
+// tier decision and the actual write in one call.
 export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
   validKey(key);
   if (!(bytes instanceof Uint8Array)) throw new Error('bad bytes');
@@ -31,6 +33,9 @@ export function prepareUpload({ key, bytes, fields = {}, config = {}, tierClasse
   return { key, sha256, tier, storageClass };
 }
 
+// NOTE on names: plan()/analyze() `bytes` is a byte COUNT (number);
+// prepareUpload()/put() take `bytes`/`body` as raw BYTES (Uint8Array).
+// They are not interchangeable — passing one to the other throws.
 // putPrepared(): the wired write path — takes prepareUpload()'s output so
 // the tier decision can't be dropped (calling provider.put() directly with
 // a default storageClass would land cold objects in STANDARD).
