@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { pickTier, validKey } from './index.js';
-import { UPLOAD_CLASSES } from './providers/s3.js';
+import { UPLOAD_CLASSES, validTags } from './providers/s3.js';
 
 // prepareUpload(): pure — hash, tier, and class for one file on write.
 // fields: { age, lastRead, lastEdited, ...custom } like plan() input.
@@ -52,6 +52,7 @@ export async function putPrepared(provider, prepared, body, { tags, dryRun } = {
   validKey(prepared.key);
   if (typeof prepared.storageClass !== 'string' || !UPLOAD_CLASSES.has(prepared.storageClass))
     throw new Error('bad prepared storageClass');
+  if (tags !== undefined) validTags(tags);
   if (!(body instanceof Uint8Array)) throw new Error('bad body');
   if (typeof prepared.sha256 !== 'string' || !prepared.sha256) throw new Error('bad prepared sha256');
   const actual = createHash('sha256').update(body).digest('hex');

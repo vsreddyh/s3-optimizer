@@ -335,6 +335,41 @@ test('duplicate tier per filter and warming transitions throw', () => {
   }), /duplicate transition/);
 });
 
+test('setLifecycle validates rule transitions and filters', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  const bad = { ID: 'x', Status: 'Enabled', Filter: { Prefix: '' }, Transitions: [{ Days: 1, StorageClass: 'TYPO' }] };
+  await assert.rejects(() => s3.setLifecycle([bad], { dryRun: false }), /bad transition class/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Filter: {} }], { dryRun: false }), /bad rule filter/);
+  await assert.rejects(() => s3.setLifecycle([{ ID: 'x', Filter: { Prefix: '' }, Transitions: [{ Days: 0, StorageClass: 'GLACIER_IR' }] }], { dryRun: false }), /bad transition days/);
+});
+
+test('transition validates from tier', async () => {
+  const client = mockClient();
+  const s3 = createS3Provider({ client, bucket: 'b' });
+  await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: 'evil', to: 1 }], { dryRun: false }), /bad from tier/);
+  await assert.rejects(() => s3.transition([{ key: 'a', bytes: 1, from: -5, to: 1 }], { dryRun: false }), /bad from tier/);
+});
+
+test('missing tier 0 defaults to STANDARD everywhere', async () => {
+  const { normalizeTierClasses } = await import('../src/providers/s3.js');
+  assert.deepEqual(normalizeTierClasses({ 1: 'GLACIER_IR' }), { 0: 'STANDARD', 1: 'GLACIER_IR' });
+  const s3 = createS3Provider({ client: mockClient(), bucket: 'b', tierClasses: { 1: 'GLACIER_IR' } });
+  assert.equal(s3.tierClasses[0], 'STANDARD');
+  const out = await s3.transition([{ key: 'a', bytes: 1, from: 1, to: 0 }], { dryRun: true });
+  assert.equal(out[0].storageClass, 'STANDARD');
+});
+
+test('putPrepared validates tags locally', async () => {
+  const { putPrepared, prepareUpload } = await import('../src/upload.js');
+  const lax = { put: async () => ({ applied: true }) };
+  const body = Buffer.from('x');
+  const p = prepareUpload({ key: 'a', bytes: body, fields: {}, config: {} });
+  const many = {};
+  for (let i = 0; i < 11; i++) many['k' + i] = 'v';
+  await assert.rejects(() => putPrepared(lax, p, body, { tags: many }), /too many tags/);
+});
+
 test('abort opt-out and empty warning', () => {
   const off = buildLifecycleRules({
     tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' },
