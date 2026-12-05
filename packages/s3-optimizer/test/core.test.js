@@ -128,3 +128,28 @@ test('bad currentTier throws in analyze and plan', () => {
   assert.throws(() => analyze([{ key: 'x', bytes: 10, currentTier: -1 }]));
   assert.throws(() => plan([{ key: 'a', bytes: 10, age: 40, currentTier: 1.5 }], {}));
 });
+
+test('unknown defaultFunction throws, garbage custom function throws', () => {
+  assert.throws(() => pickTier({ age: 5 }, { defaultFunction: 'lastread' }));
+  assert.throws(() => pickTier({ age: 5 }, { defaultFunction: 'gae' }));
+  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => 1.5 }));
+  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => NaN }));
+  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => '2' }));
+  assert.throws(() => pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => -1 }));
+  // high-but-valid still clamps down
+  assert.equal(pickTier({ age: 1 }, { tiers: 3, tieringFunction: () => 99 }), 2);
+});
+
+test('report validates before and to-tier', () => {
+  assert.throws(() => report({ count: 1, bytes: 100, byTier: { 0: '100' } }, [], { 0: 0.023 }));
+  assert.throws(() => report(
+    { count: 1, bytes: 10, byTier: { 0: 10 } },
+    [{ key: 'a', bytes: 5, from: 0, to: 1.5 }], { 0: 0.023, 1: 0.004, '1.5': 0.001 }
+  ));
+});
+
+test('missing currentTier means tier 0 (documented)', () => {
+  assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
+  const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });
+  assert.deepEqual(out, [{ key: 'a', bytes: 10, from: 0, to: 1 }]);
+});

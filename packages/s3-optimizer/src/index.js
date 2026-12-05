@@ -40,7 +40,8 @@ function defaultCheck(file, config) {
   // NOTE: default functions are binary — they only ever return tier 0 or 1.
   // With tiers: 3+, reaching tier 2+ requires a custom tieringFunction.
   const kind = config.defaultFunction || 'age';
-  const fn = defaultFunctions[kind] || defaultFunctions.age;
+  const fn = defaultFunctions[kind];
+  if (!fn) throw new Error(`unknown defaultFunction ${kind}`);
   const threshold = config.thresholds?.[kind] ?? 30;
   const maxTier = tierCount(config) - 1;
   const wanted = fn(file, threshold);
@@ -67,15 +68,19 @@ function validBytes(key, value) {
 }
 
 function clampTier(tier, config) {
-  const n = tierCount(config);
-  if (!Number.isInteger(tier) || tier < 0) return 0;
-  return Math.min(tier, n - 1);
+  // Garbage from a custom function throws — silently landing in tier 0
+  // (most expensive) would be the opposite of intended savings.
+  // Valid integers above max clamp down.
+  if (!Number.isInteger(tier)) throw new Error(`bad tier from tieringFunction`);
+  if (tier < 0) throw new Error(`negative tier from tieringFunction`);
+  return Math.min(tier, tierCount(config) - 1);
 }
 
 // plan(): pure — list of { key, bytes, from, to }.
 // bytes passes through untouched: undefined stays undefined so report()
 // can throw on missing data instead of silently moving 0 bytes.
 // Throws on missing key.
+// NOTE: missing currentTier means tier 0 (new/untiered file).
 export function plan(files, config = {}) {
   return files.map((f) => {
     if (f.key == null) throw new Error('missing key');
@@ -91,6 +96,7 @@ export function plan(files, config = {}) {
 
 // analyze(): pure bucket stats — no network.
 // files: [{ key, bytes, age, lastRead, lastEdited, currentTier }]
+// NOTE: missing currentTier means tier 0 (new/untiered file).
 export function analyze(files) {
   const total = { count: 0, bytes: 0, byTier: {} };
   for (const f of files) {
@@ -107,10 +113,16 @@ export function analyze(files) {
 // report(): before/after bytes + projected monthly cost.
 // prices: $/GB/month per tier id. Default covers 2 tiers only — callers
 // with 3+ tiers MUST supply prices for every tier id, otherwise throws.
-// Throws on: tier with no price, unknown from/to tier, over-draw,
+// Throws on: tier with no price, unknown/bad from/to tier, over-draw,
 // duplicate move key, missing/non-finite/negative bytes, missing key.
+// NOTE: missing currentTier means tier 0 (new/untiered file) everywhere —
+// analyze, plan, report all apply `?? 0`. Only malformed ids throw.
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   const gb = (b) => b / 1000 ** 3; // decimal GB to match $/GB billing
+  for (const [t, b] of Object.entries(before.byTier)) {
+    validTier(`before tier ${t}`, Number(t));
+    validBytes(`before tier ${t}`, b);
+  }
   const costOf = (byTier) =>
     Object.entries(byTier).reduce((s, [t, b]) => {
       if (!(t in prices)) throw new Error(`no price for tier ${t}`);
@@ -124,6 +136,8 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
     seen.add(m.key);
     if (m.bytes == null) throw new Error(`missing bytes for ${m.key}`);
     const size = validBytes(m.key, m.bytes);
+    validTier(`${m.key} from-tier`, m.from);
+    validTier(`${m.key} to-tier`, m.to);
     if (!(m.from in after)) throw new Error(`unknown from-tier ${m.from}`);
     if (!(m.to in prices) && !(m.to in after)) throw new Error(`unknown to-tier ${m.to}`);
     if ((after[m.from] ?? 0) < size) throw new Error(`over-move from tier ${m.from}`);
