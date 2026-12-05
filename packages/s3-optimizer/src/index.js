@@ -1,6 +1,7 @@
 // s3-optimizer core — 4 inputs, numbered tiers, our own logic.
 // 0 is fastest, bigger is slower. No AWS/Azure smart tiering.
-export { createS3Provider, buildLifecycleRules } from './providers/s3.js';
+export { createS3Provider, buildLifecycleRules, normalizeTierClasses, validTags, UPLOAD_CLASSES } from './providers/s3.js';
+export { prepareUpload, putPrepared } from './upload.js';
 
 // Input 1: env vars — no defaults. Must have buckets, keys, regions.
 export function validateEnv(env = {}) {
@@ -97,7 +98,7 @@ function defaultCheck(file, config) {
   return wanted === 0 ? 0 : Math.min(1, maxTier);
 }
 
-function tierCount(config) {
+export function tierCount(config) {
   const t = config.tiers;
   if (t === undefined) return 2;
   if (Array.isArray(t)) {
@@ -112,18 +113,18 @@ function tierCount(config) {
   return t;
 }
 
-function validTier(key, value) {
+export function validTier(key, value) {
   if (!Number.isInteger(value) || value < 0)
     throw new Error(`bad tier for ${key}`);
   return value;
 }
-function validBytes(key, value) {
+export function validBytes(key, value) {
   if (!Number.isInteger(value) || value < 0)
     throw new Error(`bad bytes for ${key}`);
   return value;
 }
 
-function validKey(value) {
+export function validKey(value) {
   if (typeof value !== 'string' || value.length === 0)
     throw new Error('bad key');
   return value;

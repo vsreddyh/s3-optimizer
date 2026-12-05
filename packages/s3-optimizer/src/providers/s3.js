@@ -10,19 +10,43 @@
 // existing rules) — warned here, not just at setLifecycle. An empty []
 // (transitions: [] + abort off) is rejected by setLifecycle; to clear a
 // bucket use the AWS SDK directly.
-// Transition targets are allowlisted to the S3 waterfall (no STANDARD —
-// nothing transitions *to* Standard; tier 0 only ever appears as a source).
+// Transition targets are allowlisted to the S3 waterfall (no STANDARD or
+// REDUCED_REDUNDANCY — nothing transitions *to* those; tier 0 only ever
+// appears as a source).
 const TRANSITION_CLASSES = new Set([
   'STANDARD_IA', 'ONEZONE_IA', 'INTELLIGENT_TIERING',
   'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
 ]);
-export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
+// // Direct-upload classes (PutObject) — STANDARD and REDUCED_REDUNDANCY
+// allowed here, unlike transitions.
+export const UPLOAD_CLASSES = new Set([
+  'STANDARD', 'REDUCED_REDUNDANCY', 'STANDARD_IA', 'ONEZONE_IA',
+  'INTELLIGENT_TIERING', 'GLACIER', 'GLACIER_IR', 'DEEP_ARCHIVE',
+]);
+export function validTags(tags) {
+  if (tags == null || typeof tags !== 'object' || Array.isArray(tags)) throw new Error('bad tags');
+  const entries = Object.entries(tags);
+  if (entries.length > 10) throw new Error('too many tags');
+  for (const [k, v] of entries) {
+    if (typeof k !== 'string' || !k || k.length > 128) throw new Error('bad tag');
+    if (typeof v !== 'string' || v.length > 256) throw new Error('bad tag');
+  }
+  return tags;
+}
+
+export function normalizeTierClasses(tierClasses) {
   if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
     throw new Error('bad tierClasses');
-  for (const [tier, cls] of Object.entries(tierClasses)) {
+  const merged = { 0: 'STANDARD', ...tierClasses };
+  for (const [tier, cls] of Object.entries(merged)) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
-    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
+    if (typeof cls !== 'string' || !UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${tier}`);
   }
+  if (merged[0] !== 'STANDARD') throw new Error('tier 0 is always STANDARD');
+  return merged;
+}
+export function buildLifecycleRules({ tierClasses, transitions = [], abortMultipartDays = 7 } = {}) {
+  const classes = normalizeTierClasses(tierClasses);
   if (!Array.isArray(transitions)) throw new Error('bad transitions');
   if (abortMultipartDays !== false
     && (!Number.isInteger(abortMultipartDays) || abortMultipartDays < 1))
@@ -31,7 +55,7 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
   const byFilter = new Map();
   for (const t of transitions) {
     if (t == null || typeof t !== 'object') throw new Error('bad transition entry');
-    if (!Number.isInteger(t.tier) || t.tier < 1 || !Object.hasOwn(tierClasses, t.tier))
+    if (!Number.isInteger(t.tier) || t.tier < 1 || !Object.hasOwn(classes, t.tier))
       throw new Error(`bad transition tier ${t?.tier}`);
     if (!Number.isInteger(t.days) || t.days < 1) throw new Error('bad transition days');
     if (t.prefix !== undefined && (typeof t.prefix !== 'string' || !t.prefix))
@@ -41,7 +65,7 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
     seen.add(dupKey);
     const fkey = t.prefix ?? '';
     if (!byFilter.has(fkey)) byFilter.set(fkey, { prefix: t.prefix, steps: [] });
-    byFilter.get(fkey).steps.push({ tier: t.tier, days: t.days, cls: tierClasses[t.tier] });
+    byFilter.get(fkey).steps.push({ tier: t.tier, days: t.days, cls: classes[t.tier] });
   }
   const rules = [];
   const ids = new Set(['s3-optimizer-abort-multipart']);
@@ -90,16 +114,17 @@ export function buildLifecycleRules({ tierClasses, transitions = [], abortMultip
 // e.g. { 0: 'STANDARD', 1: 'GLACIER_IR' }.
 // Our engine only decides tier numbers — never Intelligent-Tiering.
 
-export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
-  if (!client || typeof client.copyObject !== 'function') throw new Error('bad client');
+// Tier 0 is always STANDARD everywhere: tier 0 means fastest, and no S3
+// API transitions *to* Standard. A custom tierClasses[0] is rejected so the
+// same mapping object behaves identically on upload, transition, and
+// lifecycle paths.
+export function createS3Provider(config = {}) {
+  if (config == null || typeof config !== 'object' || Array.isArray(config))
+    throw new Error('bad client');
+  const { client, bucket, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = config;
+  if (!client || typeof client !== 'object') throw new Error('bad client');
   if (typeof bucket !== 'string' || !bucket) throw new Error('bad bucket');
-  if (tierClasses == null || typeof tierClasses !== 'object' || Array.isArray(tierClasses))
-    throw new Error('bad tierClasses');
-  for (const [tier, cls] of Object.entries(tierClasses)) {
-    if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
-    if (typeof cls !== 'string' || !cls) throw new Error(`bad class for tier ${tier}`);
-  }
-  const classes = { ...tierClasses };
+  const classes = normalizeTierClasses(tierClasses);
   return {
     bucket,
     tierClasses: { ...classes },
@@ -118,6 +143,27 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
       for (const r of rules) {
         if (r == null || typeof r !== 'object' || typeof r.ID !== 'string' || !r.ID)
           throw new Error('bad rule entry');
+        if (r.Status !== 'Enabled' && r.Status !== 'Disabled') throw new Error('bad rule status');
+        if (r.Filter !== undefined
+          && (r.Filter == null || typeof r.Filter !== 'object' || Array.isArray(r.Filter)
+            || typeof r.Filter.Prefix !== 'string'))
+          throw new Error('bad rule filter');
+        const hasTransitions = Array.isArray(r.Transitions) && r.Transitions.length > 0;
+        const hasAbort = r.AbortIncompleteMultipartUpload !== undefined;
+        if (!hasTransitions && !hasAbort) throw new Error('rule has no action');
+        if (hasAbort) {
+          const a = r.AbortIncompleteMultipartUpload;
+          if (a == null || typeof a !== 'object' || !Number.isInteger(a.DaysAfterInitiation) || a.DaysAfterInitiation < 1)
+            throw new Error('bad abort rule');
+        }
+        if (hasTransitions) {
+          for (const tr of r.Transitions) {
+            if (tr == null || typeof tr !== 'object') throw new Error('bad transition');
+            if (!Number.isInteger(tr.Days) || tr.Days < 1) throw new Error('bad transition days');
+            if (typeof tr.StorageClass !== 'string' || !TRANSITION_CLASSES.has(tr.StorageClass))
+              throw new Error(`bad transition class ${tr?.StorageClass}`);
+          }
+        }
       }
       if (dryRun !== false) return { bucket, rules, applied: false };
       await client.putBucketLifecycleConfiguration({
@@ -125,6 +171,27 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
         LifecycleConfiguration: { Rules: rules },
       });
       return { bucket, rules, applied: true };
+    },
+    // put(): single-object upload with class + optional tags.
+    // Only an explicit dryRun:false writes. Atomic single call.
+    // body must be bytes (Buffer/Uint8Array); tags is { k: v } strings.
+    async put({ key, body, storageClass = 'STANDARD', tags = {} } = {}, { dryRun = true } = {}) {
+      if (typeof client.putObject !== 'function') throw new Error('client cannot put');
+      if (typeof key !== 'string' || !key) throw new Error('bad key');
+      if (!(body instanceof Uint8Array)) throw new Error('bad body');
+      if (typeof storageClass !== 'string' || !UPLOAD_CLASSES.has(storageClass))
+        throw new Error(`bad storageClass ${storageClass}`);
+      validTags(tags);
+      if (dryRun !== false) return { key, storageClass, applied: false };
+      const Tagging = Object.entries(tags).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+      await client.putObject({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        StorageClass: storageClass,
+        ...(Tagging ? { Tagging } : {}),
+      });
+      return { key, storageClass, applied: true };
     },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
@@ -134,14 +201,21 @@ export function createS3Provider({ client, bucket, tierClasses = { 0: 'STANDARD'
     // resume must diff against a fresh analyze().
     // Returns [{ key, from, to, storageClass, applied }].
     async transition(moves, { dryRun = true } = {}) {
+      if (typeof client.copyObject !== 'function') throw new Error('client cannot transition');
       if (!Array.isArray(moves)) throw new Error('bad moves');
       const out = [];
       for (const m of moves) {
         if (m == null || typeof m !== 'object') throw new Error('bad move entry');
         if (typeof m.key !== 'string' || !m.key) throw new Error('bad key');
+        if (!Number.isInteger(m.from) || m.from < 0) throw new Error(`bad from tier for ${m.key}`);
         if (!Number.isInteger(m.to) || m.to < 0 || !Object.hasOwn(classes, m.to))
           throw new Error(`no class for tier ${m.to}`);
         const cls = classes[m.to];
+        // Copies accept any real S3 class including STANDARD: plan() emits
+        // warming moves back to tier 0 and they must apply. Lifecycle
+        // Transitions are the narrower set (no STANDARD or REDUCED_REDUNDANCY)
+        // — enforced in buildLifecycleRules, not here. Typos still fail here, not at AWS.
+        if (!UPLOAD_CLASSES.has(cls)) throw new Error(`bad class for tier ${m.to}`);
         if (dryRun !== false) {
           out.push({ key: m.key, from: m.from, to: m.to, storageClass: cls, applied: false });
           continue;
