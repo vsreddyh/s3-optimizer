@@ -238,6 +238,25 @@ test('before.bytes required', () => {
   assert.throws(() => report({ count: 1, byTier: { 0: 10 } }, [], { 0: 0.023, 1: 0.004 }));
 });
 
+test('falsy defaultFunction throws, non-object thresholds throw', () => {
+  for (const bad of ['', 0, false]) {
+    assert.throws(() => pickTier({ key: 'a', age: 40 }, { defaultFunction: bad, thresholds: { age: 30 } }));
+  }
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age', thresholds: 'abc' }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age', thresholds: 123 }));
+  assert.throws(() => pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age', thresholds: [] }));
+  // null container = missing (documented)
+  assert.equal(pickTier({ key: 'a', age: 5 }, { defaultFunction: 'age', thresholds: null }), 0);
+});
+
+test('non-object config throws', () => {
+  assert.throws(() => pickTier({ key: 'a', age: 40 }, 'abc'));
+  assert.throws(() => pickTier({ key: 'a', age: 40 }, 123));
+  assert.throws(() => pickTier({ key: 'a', age: 40 }, null));
+  assert.throws(() => pickTier({ key: 'a', age: 40 }, []));
+  assert.throws(() => plan([{ key: 'a', bytes: 10, age: 40, currentTier: 0 }], null));
+});
+
 test('missing currentTier means tier 0 (documented)', () => {
   assert.deepEqual(analyze([{ key: 'a', bytes: 10 }]).byTier, { 0: 10 });
   const out = plan([{ key: 'a', bytes: 10, age: 40 }], { defaultFunction: 'age', thresholds: { age: 30 } });

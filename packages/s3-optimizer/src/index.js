@@ -14,7 +14,7 @@ export function validateEnv(env = {}) {
 // Input 2: tiers — default 2, preset 3, more = custom.
 // Number must be a positive integer; array must be non-empty with ids
 // exactly 0..n-1 (positional — cloud tier ids don't transfer).
-// Anything else throws here, not later in plan/pickTier.
+// Anything else throws, here or in tierCount when callers bypass this helper.
 export function resolveTiers(tiers) {
   if (tiers === undefined) return [{ id: 0 }, { id: 1 }]; // default 2
   if (typeof tiers === 'number') {
@@ -35,7 +35,14 @@ export function resolveTiers(tiers) {
 // Input 3 + 4: default variables and checks.
 // file: { age, lastRead, lastEdited, ...custom }
 // config: { defaultFunction: 'age' | 'lastRead' | 'lastEdited', thresholds, tiers, tieringFunction }
+function validConfig(config) {
+  if (typeof config !== 'object' || config === null || Array.isArray(config))
+    throw new Error('bad config');
+  return config;
+}
+
 export function pickTier(file, config = {}) {
+  validConfig(config);
   if (file == null || typeof file !== 'object') throw new Error('bad file entry');
   if (typeof config.tieringFunction === 'function') {
     return clampTier(config.tieringFunction(file, config), config);
@@ -66,13 +73,18 @@ export const defaultFunctions = {
 function defaultCheck(file, config) {
   // NOTE: default functions are binary — they only ever return tier 0 or 1.
   // With tiers: 3+, reaching tier 2+ requires a custom tieringFunction.
-  // Defaults: threshold 30 when config.thresholds[kind] missing (must be
-  // a finite number when present); a missing variable reads as 0
+  // Defaults: threshold 30 when config.thresholds[kind] missing (a null
+  // or missing thresholds container also means missing; any other
+  // non-object container throws). A missing variable reads as 0
   // (newborn / never read / never edited); present variables must be
   // finite numbers.
-  const kind = config.defaultFunction || 'age';
+  const kind = config.defaultFunction ?? 'age';
   const fn = defaultFunctions[kind];
   if (!fn) throw new Error(`unknown defaultFunction ${kind}`);
+  if (config.thresholds !== undefined && config.thresholds !== null) {
+    if (typeof config.thresholds !== 'object' || Array.isArray(config.thresholds))
+      throw new Error('bad thresholds');
+  }
   const threshold = numThr(kind, config.thresholds?.[kind]);
   const maxTier = tierCount(config) - 1;
   const wanted = fn(file, threshold);
@@ -128,6 +140,7 @@ function clampTier(tier, config) {
 // NOTE: missing currentTier means tier 0 (new/untiered file).
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
+  validConfig(config);
   const seen = new Set();
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
