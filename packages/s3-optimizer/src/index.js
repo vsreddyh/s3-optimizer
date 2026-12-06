@@ -5,6 +5,7 @@ export { createAzureProvider, buildAzureLifecycle, AZURE_TIERS } from './provide
 export { prepareUpload, putPrepared } from './upload.js';
 export { selectExpired, enforceQuota } from './retention.js';
 export { checkPromotion } from './fastlane.js';
+export { createStaging, triageStaged, promoteStaged, STAGING_BACKENDS } from './staging.js';
 
 // Input 1: env vars — no defaults. Must have buckets, keys, regions.
 export function validateEnv(env = {}) {
@@ -147,7 +148,10 @@ function clampTier(tier, config) {
 // finite non-negative integer size; report() re-validates on receipt.
 // Throws on missing/non-string/empty key, malformed entries,
 // bad currentTier.
-// NOTE: missing currentTier means tier 0 (new/untiered file).
+// NOTE: missing currentTier means tier 0 (new/untiered file) — but pooled
+// files are NOT new/untiered residents: anything with staged:true belongs to
+// triageStaged() and is rejected here, so a pool listing piped to plan()
+// fails loudly instead of emitting copies for objects that don't exist.
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   validConfig(config);
@@ -155,6 +159,7 @@ export function plan(files, config = {}) {
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (f.staged) throw new Error(`staged file ${f.key}: use triageStaged`);
     if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
     seen.add(f.key);
     const from = validTier(f.key, f.currentTier ?? 0);
@@ -169,7 +174,9 @@ export function plan(files, config = {}) {
 
 // analyze(): pure bucket stats — no network.
 // files: [{ key, bytes, age, lastRead, lastEdited, currentTier }]
-// NOTE: missing currentTier means tier 0 (new/untiered file).
+// NOTE: missing currentTier means tier 0 (new/untiered file) — but pooled
+// files are rejected (staged:true throws): bucket stats must never be fed
+// pool inventory, or tier-0 bytes and cost projections inflate.
 // Throws on malformed entries (null/undefined/non-object).
 export function analyze(files) {
   if (!Array.isArray(files)) throw new Error('bad files');
@@ -178,6 +185,7 @@ export function analyze(files) {
   for (const f of files) {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (f.staged) throw new Error(`staged file ${f.key}: bucket stats exclude the pool`);
     if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
     seen.add(f.key);
     const size = validBytes(f.key, f.bytes);
