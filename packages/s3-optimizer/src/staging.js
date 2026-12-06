@@ -227,17 +227,25 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
       for (const e of entries) {
         if (e == null || typeof e !== 'object' || Array.isArray(e))
           throw new Error('bad staging listing');
-        // Malformed keys/sizes throw (fail loudly, like the rest of the
-        // validation); only genuine prefix misses are skipped. Sizes AND
-        // ages are checked here so corruption fails at list() time instead
-        // of surfacing a step later in triageStaged(). Age mirrors triage's
-        // own rule (missing/null reads as 0, otherwise finite and >= 0).
         if (typeof e.key !== 'string' || !e.key) throw new Error('bad staging listing');
+        // Scope first, validate second: out-of-scope keys are skipped
+        // before their bytes/age are inspected, so a scoped drain matches
+        // minio's server-side filtering instead of failing on corruption
+        // it was never asked about. Full inventory (prefix '') validates
+        // everything.
+        if (!e.key.startsWith(prefix)) continue;
+        // Malformed sizes/ages throw (fail loudly, like the rest of the
+        // validation) so corruption fails at list() time instead of
+        // surfacing a step later in triageStaged(). Age mirrors triage's
+        // own rule (missing/null reads as 0, otherwise finite and >= 0).
         if (!Number.isInteger(e.bytes) || e.bytes < 0) throw new Error('bad staging listing');
         const listAge = e.age ?? 0;
         if (typeof listAge !== 'number' || !Number.isFinite(listAge) || listAge < 0)
           throw new Error('bad staging listing');
-        if (!e.key.startsWith(prefix)) continue;
+        // A staged file must not carry a cloud tier: pool inventory with
+        // currentTier is a confused adapter echoing bucket rows, and
+        // triageStaged() would reject it a step later — fail here instead.
+        if (e.currentTier !== undefined) throw new Error('bad staging listing');
         out.push({ ...e, staged: true });
       }
       return out;

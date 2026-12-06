@@ -254,6 +254,30 @@ test('staging.list() throws on malformed keys instead of skipping them', async (
   assert.deepEqual(triageStaged(await bad([{ key: 'a', bytes: 5, age: null }]).list()), [
     { key: 'a', bytes: 5, to: 0 },
   ]);
+  // pool entries must not carry a cloud tier — fail at listing, not triage
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 0, currentTier: 0 }]).list(), /bad staging listing/);
+});
+
+test('scoped list() skips out-of-scope corruption instead of failing on it', async () => {
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: true })),
+      // ignores the prefix arg, like a naive adapter would
+      list: async () => [
+        { key: 'hot/ok', bytes: 1, age: 0 },
+        { key: 'cold/bad', bytes: 'huge', age: 0 },
+      ],
+    },
+  });
+  // scoped drain sees only its scope, matching minio server-side filtering
+  assert.deepEqual(await staging.list('hot/'), [
+    { key: 'hot/ok', bytes: 1, age: 0, staged: true },
+  ]);
+  // full inventory still fails loudly on the same corruption
+  await assert.rejects(() => staging.list(), /bad staging listing/);
 });
 
 test('a failed drain resumes from a fresh list(), not the stale array', async () => {
