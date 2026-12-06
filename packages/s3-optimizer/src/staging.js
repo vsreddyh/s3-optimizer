@@ -180,11 +180,13 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
   let inner;
   if (backend === 'custom') {
     if (!adapter || typeof adapter !== 'object') throw new Error('custom staging needs adapter');
+    if (prefix !== undefined) throw new Error('custom staging has no creation prefix — scope via list(prefix)');
     for (const fn of ['put', 'get', 'remove', 'list']) {
       if (typeof adapter[fn] !== 'function') throw new Error(`custom staging adapter cannot ${fn}`);
     }
     inner = adapter;
   } else if (backend === 'minio') {
+    if (prefix !== undefined) throw new Error('minio staging has no creation prefix — scope via list(prefix)');
     inner = minioAdapter(validClient(client, backend), bucket);
   } else {
     inner = seaweedAdapter(filerBase, { prefix, fetchFn });
@@ -246,6 +248,11 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
         // currentTier is a confused adapter echoing bucket rows, and
         // triageStaged() would reject it a step later — fail here instead.
         if (e.currentTier !== undefined) throw new Error('bad staging listing');
+        // Same for a conflicting staged flag: only an absent stamp gets
+        // filled in. An adapter explicitly saying staged:false (or a
+        // non-boolean) is contradicting itself — overwriting it would
+        // bypass triageStaged()'s strict check and mask the adapter bug.
+        if (e.staged !== undefined && e.staged !== true) throw new Error('bad staging listing');
         out.push({ ...e, staged: true });
       }
       return out;
@@ -261,6 +268,12 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
 // Output is upload intents [{ key, bytes, to }] for cloud put(), reusing
 // the same pickTier() decision as everything else — cold files land
 // directly in their cold tier without ever touching Standard.
+// Signal caveat: built-in pool listings carry age only (minio lastModified
+// and seaweed Mtime both map to it). Missing signals read as 0 (newborn →
+// hot), so draining with defaultFunction lastRead/lastEdited — or a custom
+// function on views/likes — routes every file to the fast tier unless the
+// adapter's list() emits those fields. Drain pools with the age check
+// unless you know the inventory carries your signal.
 export function triageStaged(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   const seen = new Set();

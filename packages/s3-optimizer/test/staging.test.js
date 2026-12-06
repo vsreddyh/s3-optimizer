@@ -259,6 +259,9 @@ test('staging.list() throws on malformed keys instead of skipping them', async (
   ]);
   // pool entries must not carry a cloud tier — fail at listing, not triage
   await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 0, currentTier: 0 }]).list(), /bad staging listing/);
+  // ...nor a conflicting staged flag — only an absent stamp gets filled in
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 0, staged: false }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 0, staged: 'yes' }]).list(), /bad staging listing/);
 });
 
 test('scoped list() skips out-of-scope corruption instead of failing on it', async () => {
@@ -449,6 +452,36 @@ test('promoteStaged needs an S3-style cloud — Azure has no upload path', async
   await assert.rejects(
     () => promoteStaged(staging, azureLike, files, {}, { dryRun: false }),
     /cloud cannot put/,
+  );
+});
+
+test('creation prefix is seaweed-only — minio/custom scope via list(prefix)', () => {
+  const client = {
+    putObject: async () => {},
+    getObject: async () => { throw new Error('empty'); },
+    removeObject: async () => {},
+    listObjectsV2: () => Readable.from([]),
+  };
+  assert.throws(
+    () => createStaging({ backend: 'minio', client, bucket: 'pool', prefix: 'my-scope' }),
+    /no creation prefix/,
+  );
+  assert.throws(
+    () => createStaging({ backend: 'custom', prefix: 'scope', adapter: { put() {}, get() {}, remove() {}, list() {} } }),
+    /no creation prefix/,
+  );
+  // minio/custom without prefix still construct fine
+  assert.equal(createStaging({ backend: 'minio', client, bucket: 'pool' }).backend, 'minio');
+});
+
+test('pool triage with a non-age signal routes signal-less files hot', () => {
+  // documents the engine rule, not a bug: missing signals read as 0
+  // (newborn → hot). A lastRead-configured drain over age-only pool
+  // inventory sends even 90-day-old files to STANDARD — drain pools with
+  // the age check unless the adapter emits your signal.
+  assert.deepEqual(
+    triageStaged([{ key: 'old', bytes: 5, age: 90, staged: true }], { defaultFunction: 'lastRead' }),
+    [{ key: 'old', bytes: 5, to: 0 }],
   );
 });
 
