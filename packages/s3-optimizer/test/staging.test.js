@@ -181,6 +181,9 @@ test('seaweed list() with a prefix skips entries outside it', async () => {
   const listed = await staging.list();
   assert.equal(listed.length, 1);
   assert.equal(listed[0].key, 'ok');
+  // keys are relative to the creation prefix: scope with the relative path
+  assert.deepEqual((await staging.list('o')).map((e) => e.key), ['ok']);
+  assert.deepEqual(await staging.list('pool/'), []);
 });
 
 test('custom backend accepts any adapter with the four functions', async () => {
@@ -403,6 +406,49 @@ test('promoteStaged takes explicit tierClasses for 3+ tiers', async () => {
       { tiers: 3, tieringFunction: () => 2, tierClasses },
       { dryRun: false }),
     [{ key: 'mid', bytes: 3, to: 2, storageClass: 'GLACIER_IR', applied: true }],
+  );
+});
+
+test('the documented fill path composes: put → list → remove(mapped keys)', async () => {
+  const mem = new Map();
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => { mem.set(k, Buffer.from(b)); return { key: k, bytes: b.length }; },
+      get: async (k) => mem.get(k),
+      remove: async (ks) => { ks.forEach((k) => mem.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [...mem.entries()].map(([key, b]) => ({ key, bytes: b.length, age: 0 })),
+    },
+  });
+  // object form only — positional and count-shaped calls fail loudly
+  await assert.rejects(() => staging.put('a', Buffer.from('x')), /bad key|body/);
+  await assert.rejects(() => staging.put({ key: 'a', bytes: 5 }), /bad body/);
+  await staging.put({ key: 'a', body: Buffer.from('x') });
+  // list() objects go to remove() only via key mapping
+  await assert.rejects(async () => staging.remove(await staging.list(), { dryRun: false }), /bad key/);
+  assert.deepEqual(
+    await staging.remove((await staging.list()).map((e) => e.key), { dryRun: false }),
+    [{ key: 'a', applied: true }],
+  );
+  assert.equal(mem.size, 0);
+});
+
+test('promoteStaged needs an S3-style cloud — Azure has no upload path', async () => {
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: true })),
+      list: async () => [{ key: 'a', bytes: 1, age: 1 }],
+    },
+  });
+  const azureLike = { container: 'c', tierClasses: { 0: 'Hot' } };
+  const files = await staging.list();
+  await assert.rejects(() => promoteStaged(staging, azureLike, files), /cloud cannot put/);
+  await assert.rejects(
+    () => promoteStaged(staging, azureLike, files, {}, { dryRun: false }),
+    /cloud cannot put/,
   );
 });
 
