@@ -153,9 +153,16 @@ function clampTier(tier, config) {
 // files are NOT new/untiered residents: anything with staged:true belongs to
 // triageStaged() and is rejected here, so a pool listing piped to plan()
 // fails loudly instead of emitting copies for objects that don't exist.
+// minBytes pins cold-bound moves for files under the floor: a transition
+// request fee makes chilling tiny files unprofitable (set it from the 128KB
+// cold minimum-billing line or your own payback math — unset means no floor).
+// Warming moves are never pinned: reads cost more than the request, so a
+// small hot file always earns its way back.
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   validConfig(config);
+  const minBytes = config.minBytes ?? 0;
+  if (!Number.isInteger(minBytes) || minBytes < 0) throw new Error('bad minBytes');
   const seen = new Set();
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
@@ -164,12 +171,10 @@ export function plan(files, config = {}) {
     if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
     seen.add(f.key);
     const from = validTier(f.key, f.currentTier ?? 0);
-    return {
-      key: f.key,
-      bytes: validBytes(f.key, f.bytes),
-      from,
-      to: pickTier(f, config),
-    };
+    const size = validBytes(f.key, f.bytes);
+    let to = pickTier(f, config);
+    if (to > from && size < minBytes) to = from;
+    return { key: f.key, bytes: size, from, to };
   }).filter((p) => p.from !== p.to);
 }
 
@@ -208,9 +213,17 @@ export function analyze(files) {
 // Cost derives from byTier only; before.bytes is required and must equal
 // the tier sum, and before.count is informational only (cost never uses it;
 // present count must still be a non-negative integer).
+// Savings are NET of transition request fees: every move pays
+// requestCostPerMove (default $0.000005 ≈ one S3 CopyObject request at
+// $0.005/1000, us-east-1 — pass your own for lifecycle transitions,
+// Azure copies, or future prices). A 0-byte move still pays the request,
+// so moving tiny files can report negative savings — that is the signal
+// minBytes in plan() acts on, not a rounding error.
 // NOTE: missing currentTier means tier 0 (new/untiered file) in analyze
 // and plan. In report, moves carry explicit from/to (validated, never defaulted).
-export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
+export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }, { requestCostPerMove = 0.000005 } = {}) {
+  if (typeof requestCostPerMove !== 'number' || !Number.isFinite(requestCostPerMove) || requestCostPerMove < 0)
+    throw new Error('bad requestCostPerMove');
   if (before == null || typeof before.byTier !== 'object' || before.byTier === null || Array.isArray(before.byTier))
     throw new Error('bad before.byTier');
   if (before.count !== undefined && (!Number.isInteger(before.count) || before.count < 0))
@@ -264,5 +277,6 @@ export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }) {
   }
   const beforeCost = costOf(before.byTier);
   const afterCost = costOf(after);
-  return { before: { ...before.byTier }, after, beforeCost, afterCost, savings: beforeCost - afterCost };
+  const requestCost = moves.length * requestCostPerMove;
+  return { before: { ...before.byTier }, after, beforeCost, afterCost, requestCost, savings: beforeCost - afterCost - requestCost };
 }

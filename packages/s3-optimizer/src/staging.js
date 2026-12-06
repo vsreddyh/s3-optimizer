@@ -287,6 +287,9 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
 // Output is upload intents [{ key, bytes, to }] for cloud put(), reusing
 // the same pickTier() decision as everything else — cold files land
 // directly in their cold tier without ever touching Standard.
+// minBytes (same rule as plan()): files under the floor triage to tier 0
+// instead of cold — the pool has no "stay", so tiny files upload to
+// Standard rather than paying cold minimums on bytes that never pay back.
 // Signal caveat: built-in pool listings carry age only (minio lastModified
 // and seaweed Mtime both map to it). Missing signals read as 0 (newborn →
 // hot), so draining with defaultFunction lastRead/lastEdited — or a custom
@@ -295,6 +298,8 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
 // unless you know the inventory carries your signal.
 export function triageStaged(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
+  const minBytes = config.minBytes ?? 0;
+  if (!Number.isInteger(minBytes) || minBytes < 0) throw new Error('bad minBytes');
   const seen = new Set();
   return files.map((f) => {
     if (f == null || typeof f !== 'object' || Array.isArray(f)) throw new Error('bad file entry');
@@ -303,7 +308,10 @@ export function triageStaged(files, config = {}) {
     seen.add(f.key);
     if (f.staged !== true) throw new Error(`not staged: ${f.key}`);
     if (f.currentTier !== undefined) throw new Error(`staged file has currentTier: ${f.key}`);
-    return { key: f.key, bytes: validBytes(f.key, f.bytes), to: pickTier(f, config) };
+    const size = validBytes(f.key, f.bytes);
+    let to = pickTier(f, config);
+    if (to > 0 && size < minBytes) to = 0;
+    return { key: f.key, bytes: size, to };
   });
 }
 
