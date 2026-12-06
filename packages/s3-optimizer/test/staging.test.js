@@ -223,6 +223,16 @@ test('pool list() feeds triageStaged() with no mapping step', async () => {
   ]);
 });
 
+test('triageStaged honors the same minBytes floor', () => {
+  const cold = { key: 'c', bytes: 100, age: 90, staged: true };
+  assert.deepEqual(triageStaged([cold]), [{ key: 'c', bytes: 100, to: 1 }]);
+  // under the floor: uploads to Standard instead of paying cold minimums
+  // on bytes that never pay back (the pool has no "stay")
+  assert.deepEqual(triageStaged([cold], { minBytes: 1000 }), [{ key: 'c', bytes: 100, to: 0 }]);
+  assert.deepEqual(triageStaged([{ ...cold, bytes: 1000 }], { minBytes: 1000 }), [{ key: 'c', bytes: 1000, to: 1 }]);
+  assert.throws(() => triageStaged([cold], { minBytes: -1 }), /bad minBytes/);
+});
+
 test('plan() and checkPromotion() reject pool files loudly', () => {
   const staged = { key: 'a', bytes: 2, age: 90, staged: true };
   assert.throws(() => plan([staged]), /use triageStaged/);

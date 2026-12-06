@@ -61,6 +61,24 @@ test('end to end: analyze -> plan -> report has real savings', () => {
   assert.equal(r.after[1], 1000000000);
 });
 
+test('plan minBytes pins chilling tiny files, never warming', () => {
+  const old = { key: 'tiny-cold', bytes: 100, age: 90, currentTier: 0 };
+  const young = { key: 'tiny-hot', bytes: 100, age: 1, currentTier: 1 };
+  // no floor: both move
+  assert.equal(plan([old], { defaultFunction: 'age' }).length, 1);
+  assert.equal(plan([young], { defaultFunction: 'age' }).length, 1);
+  // floor: cold-bound tiny file stays put (filtered as no-move)...
+  assert.deepEqual(plan([old], { defaultFunction: 'age', minBytes: 1000 }), []);
+  // ...at the floor it still moves...
+  assert.equal(plan([{ ...old, bytes: 1000 }], { defaultFunction: 'age', minBytes: 1000 }).length, 1);
+  // ...and warming is never pinned: it serves reads (latency + avoided
+  // retrieval fees), it never pays back on storage — access decision, not
+  // storage bet, so the floor only blocks the cold-bound direction
+  assert.equal(plan([young], { defaultFunction: 'age', minBytes: 1000 }).length, 1);
+  assert.throws(() => plan([old], { minBytes: -1 }), /bad minBytes/);
+  assert.throws(() => plan([old], { minBytes: 1.5 }), /bad minBytes/);
+});
+
 test('report throws on missing price, unknown tier, over-move', () => {
   const before = { count: 1, bytes: 10, byTier: { 0: 10 } };
   assert.throws(() => report(before, [{ key: 'a', bytes: 10, from: 0, to: 2 }], { 0: 0.023 }));
@@ -83,9 +101,29 @@ test('missing bytes throw, negative bytes throw', () => {
   assert.throws(() => report(before, [{ key: 'a', from: 0, to: 1 }]));
   assert.throws(() => report(before, [{ key: 'a', bytes: -5, from: 0, to: 1 }]));
   assert.throws(() => analyze([{ key: 'x', bytes: -50, currentTier: 0 }]));
-  // 0-byte file is honest: listed, no effect, no error
+  // 0-byte file is honest: listed, no storage effect — but the move still
+  // pays the request fee, so net savings go slightly negative
   const r = report(before, [{ key: 'z', bytes: 0, from: 0, to: 1 }]);
-  assert.equal(r.savings, 0);
+  assert.equal(r.requestCost, 0.000005);
+  assert.equal(r.savings, -0.000005);
+});
+
+test('report nets request fees out of savings', () => {
+  const before = { count: 2, bytes: 2000000000, byTier: { 0: 2000000000 } };
+  const moves = [
+    { key: 'a', bytes: 1000000000, from: 0, to: 1 },
+    { key: 'b', bytes: 1000000000, from: 0, to: 1 },
+  ];
+  const r = report(before, moves, { 0: 0.023, 1: 0.004 });
+  assert.equal(r.requestCost, 2 * 0.000005);
+  assert.equal(r.savings, r.beforeCost - r.afterCost - r.requestCost);
+  const custom = report(before, moves, { 0: 0.023, 1: 0.004 }, { requestCostPerMove: 0.01 });
+  assert.equal(custom.requestCost, 0.02);
+  assert.ok(custom.savings < r.savings);
+  const free = report(before, moves, { 0: 0.023, 1: 0.004 }, { requestCostPerMove: 0 });
+  assert.equal(free.savings, free.beforeCost - free.afterCost);
+  assert.throws(() => report(before, moves, { 0: 0.023, 1: 0.004 }, { requestCostPerMove: -1 }), /bad requestCostPerMove/);
+  assert.throws(() => report(before, moves, { 0: 0.023, 1: 0.004 }, { requestCostPerMove: NaN }), /bad requestCostPerMove/);
 });
 
 test('non-finite bytes throw, missing key throws', () => {
