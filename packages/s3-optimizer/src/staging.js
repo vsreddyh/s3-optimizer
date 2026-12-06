@@ -333,7 +333,12 @@ export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { 
     // Byte counts come from the fetched body, not the input array — a
     // stale/hand-built files list must not rewrite accounting downstream.
     // (Dry-run has no fetch, so it echoes the validated input bytes.)
-    await cloud.put({ key: intent.key, body, storageClass }, { dryRun: false });
+    // Only an explicit applied:false fails the put: cloud handles are
+    // foreign (any SDK wrapper), so shapes without an applied field —
+    // e.g. raw SDK metadata — count as success when they don't throw.
+    const putRes = await cloud.put({ key: intent.key, body, storageClass }, { dryRun: false });
+    if (putRes != null && typeof putRes === 'object' && 'applied' in putRes && putRes.applied !== true)
+      throw new Error(`cloud put failed for ${intent.key}`);
     // applied:true means drained — uploaded AND deleted. A remove that
     // reports applied:false (or a malformed result) throws instead of
     // masquerading as a completed drain; the cloud copy already exists, so
@@ -342,7 +347,8 @@ export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { 
     // createStaging contract — that lie is undetectable without re-reading.)
     const removed = await staging.remove([intent.key], { dryRun: false });
     if (!Array.isArray(removed) || removed.length !== 1
-      || removed[0] == null || typeof removed[0] !== 'object')
+      || removed[0] == null || typeof removed[0] !== 'object'
+      || removed[0].key !== intent.key)
       throw new Error('bad staging remove result');
     if (removed[0].applied !== true) throw new Error(`pool delete failed for ${intent.key}`);
     out.push({ key: intent.key, bytes: body.length, to: intent.to, storageClass, applied: true });

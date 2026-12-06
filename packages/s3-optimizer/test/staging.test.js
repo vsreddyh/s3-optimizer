@@ -381,6 +381,44 @@ test('promoteStaged throws when the pool delete reports failure', async () => {
   );
 });
 
+test('promoteStaged checks the cloud put result and the remove key', async () => {
+  const setup = (cloudPut, remove) => {
+    const pool = new Map([['a', Buffer.from('hello')]]);
+    const staging = createStaging({
+      backend: 'custom',
+      adapter: {
+        put: async (k, b) => ({ key: k, bytes: b.length }),
+        get: async (k) => pool.get(k),
+        remove,
+        list: async () => [],
+      },
+    });
+    return { pool, staging, cloud: { put: cloudPut } };
+  };
+  const file = [{ key: 'a', bytes: 5, age: 0, staged: true }];
+  // explicit applied:false from the cloud: no pool delete, no applied:true
+  let s = setup(async () => ({ key: 'a', applied: false }), async (ks) => ks.map((key) => ({ key, applied: true })));
+  await assert.rejects(
+    () => promoteStaged(s.staging, s.cloud, file, {}, { dryRun: false }),
+    /cloud put failed for a/,
+  );
+  assert.ok(s.pool.has('a'));
+  // clouds without an applied field (raw SDK metadata) still count when
+  // they don't throw
+  s = setup(async () => ({ $metadata: {} }), async (ks) => { ks.forEach((k) => s.pool.delete(k)); return ks.map((key) => ({ key, applied: true })); });
+  assert.deepEqual(
+    await promoteStaged(s.staging, s.cloud, file, {}, { dryRun: false }),
+    [{ key: 'a', bytes: 5, to: 0, storageClass: 'STANDARD', applied: true }],
+  );
+  // right shape, wrong key: the pool still holds the file, so fail loudly
+  s = setup(async () => {}, async (ks) => ks.map(() => ({ key: 'WRONG', applied: true })));
+  await assert.rejects(
+    () => promoteStaged(s.staging, s.cloud, file, {}, { dryRun: false }),
+    /bad staging remove result/,
+  );
+  assert.ok(s.pool.has('a'));
+});
+
 test('promoteStaged takes explicit tierClasses for 3+ tiers', async () => {
   const staged = new Map([['mid', Buffer.from('mid')]]);
   const staging = createStaging({
