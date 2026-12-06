@@ -287,9 +287,13 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
 // Output is upload intents [{ key, bytes, to }] for cloud put(), reusing
 // the same pickTier() decision as everything else — cold files land
 // directly in their cold tier without ever touching Standard.
-// minBytes (same rule as plan()): files under the floor triage to tier 0
-// instead of cold — the pool has no "stay", so tiny files upload to
-// Standard rather than paying cold minimums on bytes that never pay back.
+// minBytes (same floor as plan(), different fallback — see below): files
+// under the floor triage to tier 0 instead of cold. plan() pins to `from`
+// (stay, then filtered as no-move); the pool has no "stay", so triage
+// collapses to 0 — with 3+ tiers a tier-2-bound tiny file lands on
+// Standard, skipping every middle tier. That is intentional (a pooled file
+// must upload somewhere, and Standard has no minimums), but it is not
+// "stay": do not expect nearest-cold behavior from the pool floor.
 // Signal caveat: built-in pool listings carry age only (minio lastModified
 // and seaweed Mtime both map to it). Missing signals read as 0 (newborn →
 // hot), so draining with defaultFunction lastRead/lastEdited — or a custom

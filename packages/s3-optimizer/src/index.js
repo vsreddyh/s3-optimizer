@@ -154,10 +154,15 @@ function clampTier(tier, config) {
 // triageStaged() and is rejected here, so a pool listing piped to plan()
 // fails loudly instead of emitting copies for objects that don't exist.
 // minBytes pins cold-bound moves for files under the floor: a transition
-// request fee makes chilling tiny files unprofitable (set it from the 128KB
-// cold minimum-billing line or your own payback math — unset means no floor).
-// Warming moves are never pinned: reads cost more than the request, so a
-// small hot file always earns its way back.
+// request fee makes chilling tiny files unprofitable. Set it from YOUR
+// payback math (fee / rate-diff / horizon — ~263KB at defaults for one
+// month), NOT from the 128KB cold minimum-billing line: that is a
+// different, unmodeled knob (report() costs actual bytes, no uplift).
+// Warming moves are never pinned — not because they pay back (they don't:
+// tier 0 storage costs more AND the move pays the request), but because
+// warming serves reads: latency plus the per-read retrieval fees it avoids
+// dwarf the one-time request. Chilling is a storage bet; warming is an
+// access decision, so the floor only ever blocks the cold-bound direction.
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   validConfig(config);
@@ -213,12 +218,15 @@ export function analyze(files) {
 // Cost derives from byTier only; before.bytes is required and must equal
 // the tier sum, and before.count is informational only (cost never uses it;
 // present count must still be a non-negative integer).
-// Savings are NET of transition request fees: every move pays
-// requestCostPerMove (default $0.000005 ≈ one S3 CopyObject request at
-// $0.005/1000, us-east-1 — pass your own for lifecycle transitions,
-// Azure copies, or future prices). A 0-byte move still pays the request,
-// so moving tiny files can report negative savings — that is the signal
-// minBytes in plan() acts on, not a rounding error.
+// Savings are NET of one transition request fee per move — not full cost
+// truth. Every move subtracts requestCostPerMove (default $0.000005 ≈ one
+// S3 CopyObject request at $0.005/1000, us-east-1 — pass your own for
+// lifecycle transitions, Azure copies, or future prices). NOT modeled:
+// per-GB retrieval fees (warming from cold costs more than one copy),
+// minimum-duration/early-delete penalties, minimum-billable-size uplift
+// (sub-128KB objects bill as 128KB in IA/IR tiers). A 0-byte move still
+// pays the request, so moving tiny files can report negative savings —
+// that is the signal minBytes in plan() acts on, not a rounding error.
 // NOTE: missing currentTier means tier 0 (new/untiered file) in analyze
 // and plan. In report, moves carry explicit from/to (validated, never defaulted).
 export function report(before, moves, prices = { 0: 0.023, 1: 0.004 }, { requestCostPerMove = 0.000005 } = {}) {

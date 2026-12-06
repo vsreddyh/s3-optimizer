@@ -71,7 +71,9 @@ test('plan minBytes pins chilling tiny files, never warming', () => {
   assert.deepEqual(plan([old], { defaultFunction: 'age', minBytes: 1000 }), []);
   // ...at the floor it still moves...
   assert.equal(plan([{ ...old, bytes: 1000 }], { defaultFunction: 'age', minBytes: 1000 }).length, 1);
-  // ...and warming is never pinned (reads cost more than the request)
+  // ...and warming is never pinned: it serves reads (latency + avoided
+  // retrieval fees), it never pays back on storage — access decision, not
+  // storage bet, so the floor only blocks the cold-bound direction
   assert.equal(plan([young], { defaultFunction: 'age', minBytes: 1000 }).length, 1);
   assert.throws(() => plan([old], { minBytes: -1 }), /bad minBytes/);
   assert.throws(() => plan([old], { minBytes: 1.5 }), /bad minBytes/);
