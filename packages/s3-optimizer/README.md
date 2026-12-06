@@ -13,4 +13,4 @@ Only our brain. No Amazon Intelligent Tiering. No Azure Smart Tiering.
 Retention — the cold tail does not grow forever:
 - `selectExpired(files, { maxAgeDays })` lists files older than the TTL.
 - `enforceQuota(files, { maxBytes })` lists oldest-first evictions to fit a byte budget.
-- `provider.remove(keys, { dryRun: false })` deletes them (S3: one DeleteObjects call, Azure: blob by blob). Dry-run by default like everything else.
+- `provider.remove(expired.map((e) => e.key), { dryRun: false })` deletes them (selectors return `{ key, bytes, reason }` objects — map to key strings first). S3 deletes via DeleteObjects chunked to 1000 keys per call, reporting per-key failures; Azure deletes blob by blob (no batch delete exists). Dry-run by default like everything else.

@@ -24,6 +24,8 @@ test('selectExpired picks files older than maxAgeDays', () => {
   assert.throws(() => selectExpired(
     [{ key: 'a', bytes: 1 }, { key: 'a', bytes: 1 }], { maxAgeDays: 30 }), /duplicate file/);
   assert.throws(() => selectExpired([{ key: 'a', bytes: 1, age: -2 }], { maxAgeDays: 30 }), /bad age/);
+  // null age reads as 0, matching the core tiering default (numVar)
+  assert.deepEqual(selectExpired([{ key: 'a', bytes: 1, age: null }], { maxAgeDays: 30 }), []);
 });
 
 test('enforceQuota evicts oldest first until under quota', () => {
@@ -56,6 +58,8 @@ test('enforceQuota evicts oldest first until under quota', () => {
   assert.throws(() => enforceQuota(
     [{ key: 'a', bytes: 1 }, { key: 'a', bytes: 1 }], { maxBytes: 0 }), /duplicate file/);
   assert.throws(() => enforceQuota([{ key: 'a', bytes: 1, age: 'old' }], { maxBytes: 0 }), /bad age/);
+  // null age reads as 0, matching the core tiering default (numVar)
+  assert.deepEqual(enforceQuota([{ key: 'a', bytes: 10, age: null }], { maxBytes: 10 }), []);
 });
 
 test('s3 remove dryRuns by default and deletes in one call', async () => {
@@ -79,6 +83,33 @@ test('s3 remove dryRuns by default and deletes in one call', async () => {
   await assert.rejects(() => s3.remove(['a', 'a'], { dryRun: false }), /duplicate key/);
   const noCap = createS3Provider({ client: {}, bucket: 'b' });
   await assert.rejects(() => noCap.remove(['a'], { dryRun: false }), /cannot remove/);
+});
+
+test('s3 remove chunks at 1000 keys and surfaces per-key errors', async () => {
+  const calls = [];
+  const big = Array.from({ length: 2500 }, (_, i) => `k${i}`);
+  const s3 = createS3Provider({
+    client: { deleteObjects: async (p) => { calls.push(p); } },
+    bucket: 'b',
+  });
+  const out = await s3.remove(big, { dryRun: false });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].Delete.Objects.length, 1000);
+  assert.equal(calls[1].Delete.Objects.length, 1000);
+  assert.equal(calls[2].Delete.Objects.length, 500);
+  assert.equal(out.length, 2500);
+  assert.ok(out.every((r) => r.applied === true));
+
+  const failing = createS3Provider({
+    client: {
+      deleteObjects: async () => ({ Errors: [{ Key: 'b', Message: 'AccessDenied' }] }),
+    },
+    bucket: 'b',
+  });
+  assert.deepEqual(await failing.remove(['a', 'b'], { dryRun: false }), [
+    { key: 'a', applied: true },
+    { key: 'b', applied: false, error: 'AccessDenied' },
+  ]);
 });
 
 test('azure remove dryRuns by default and deletes blob by blob', async () => {

@@ -195,10 +195,14 @@ export function createS3Provider(config = {}) {
     },
     // remove(): batch delete by key. Takes string keys — map selector output
     // first: remove(expired.map((e) => e.key), { dryRun: false }).
-    // Only an explicit dryRun:false writes, via one DeleteObjects call.
-    // Empty list is a no-op returning [] without calling the client, so
-    // select-then-remove pipelines need no special-casing when nothing
-    // expired. Throws before any write on bad/duplicate keys.
+    // Only an explicit dryRun:false writes, via DeleteObjects chunked to
+    // <=1000 keys per call (the S3 limit). DeleteObjects returns 200 with
+    // per-key Errors on partial failure without throwing, so each response's
+    // Errors are inspected: failed keys come back as { key, applied: false,
+    // error } instead of being marked deleted. Empty list is a no-op
+    // returning [] without calling the client, so select-then-remove
+    // pipelines need no special-casing when nothing expired. Throws before
+    // any write on bad/duplicate keys.
     async remove(keys, { dryRun = true } = {}) {
       if (typeof client.deleteObjects !== 'function') throw new Error('client cannot remove');
       if (!Array.isArray(keys)) throw new Error('bad keys');
@@ -210,11 +214,24 @@ export function createS3Provider(config = {}) {
       }
       if (keys.length < 1) return [];
       if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
-      await client.deleteObjects({
-        Bucket: bucket,
-        Delete: { Objects: keys.map((Key) => ({ Key })) },
-      });
-      return keys.map((key) => ({ key, applied: true }));
+      const failed = new Map();
+      for (let i = 0; i < keys.length; i += 1000) {
+        const chunk = keys.slice(i, i + 1000);
+        const res = await client.deleteObjects({
+          Bucket: bucket,
+          Delete: { Objects: chunk.map((Key) => ({ Key })) },
+        });
+        const errs = res?.Errors ?? res?.errors ?? [];
+        if (!Array.isArray(errs)) throw new Error('bad delete response');
+        for (const e of errs) {
+          if (e == null || typeof e !== 'object' || typeof e.Key !== 'string' || !e.Key)
+            throw new Error('bad delete response');
+          failed.set(e.Key, typeof e.Message === 'string' && e.Message ? e.Message : 'delete failed');
+        }
+      }
+      return keys.map((key) => (failed.has(key)
+        ? { key, applied: false, error: failed.get(key) }
+        : { key, applied: true }));
     },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
