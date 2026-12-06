@@ -108,6 +108,9 @@ test('corrupt backend listings throw instead of draining partially', async () =>
   await assert.rejects(() => seaweedBad([null]).list(), /bad staging listing/);
   await assert.rejects(() => seaweedBad([42]).list(), /bad staging listing/);
   await assert.rejects(() => seaweedBad([{ FullPath: 123 }]).list(), /bad staging listing/);
+  // corrupt size is backend corruption, not a directory — throws instead of
+  // vanishing into the dir skip and masquerading as a completed drain
+  await assert.rejects(() => seaweedBad([{ FullPath: '/a', FileSize: 'huge' }]).list(), /bad staging listing/);
 });
 
 test('seaweed backend speaks the filer HTTP API', async () => {
@@ -237,6 +240,8 @@ test('staging.list() throws on malformed keys instead of skipping them', async (
   await assert.rejects(() => bad([{ bytes: 5, age: 0 }]).list(), /bad staging listing/);
   await assert.rejects(() => bad([{ key: 123, bytes: 5 }]).list(), /bad staging listing/);
   await assert.rejects(() => bad([null]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: 'huge' }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: -1 }]).list(), /bad staging listing/);
 });
 
 test('a failed drain resumes from a fresh list(), not the stale array', async () => {
@@ -292,6 +297,34 @@ test('promoteStaged reports fetched body bytes, not stale input bytes', async ()
     ),
     [{ key: 'big-claim', bytes: 4, to: 0, storageClass: 'STANDARD', applied: true }],
   );
+  // dry-run echoes the validated input bytes without reading the pool —
+  // documented as accounting-unsafe, locked here so the divergence is visible
+  assert.deepEqual(
+    await promoteStaged(staging, cloud, [{ key: 'big-claim', bytes: 999, age: 1, staged: true }]),
+    [{ key: 'big-claim', bytes: 999, to: 0, storageClass: 'STANDARD', applied: false }],
+  );
+});
+
+test('promoteStaged takes explicit tierClasses for 3+ tiers', async () => {
+  const staged = new Map([['mid', Buffer.from('mid')]]);
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => staged.get(k),
+      remove: async (ks) => { ks.forEach((k) => staged.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [],
+    },
+  });
+  const puts = [];
+  const cloud = { put: async ({ key, storageClass }) => { puts.push({ key, storageClass }); } };
+  const config = { tiers: 3, tieringFunction: () => 2 };
+  const tierClasses = { 0: 'STANDARD', 1: 'STANDARD_IA', 2: 'GLACIER_IR' };
+  assert.deepEqual(
+    await promoteStaged(staging, cloud, [{ key: 'mid', bytes: 3, age: 1, staged: true }], config, { dryRun: false, tierClasses }),
+    [{ key: 'mid', bytes: 3, to: 2, storageClass: 'GLACIER_IR', applied: true }],
+  );
+  assert.deepEqual(puts, [{ key: 'mid', storageClass: 'GLACIER_IR' }]);
 });
 
 test('staging.list(prefix) filters identically on every backend', async () => {

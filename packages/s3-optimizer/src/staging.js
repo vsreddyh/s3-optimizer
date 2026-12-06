@@ -143,6 +143,12 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
           if (dir && full !== dir && !full.startsWith(`${dir}/`)) continue;
           const rel = dir ? full.slice(dir.length + 1) : full;
           if (!rel) continue;
+          // A present-but-corrupt FileSize is backend corruption, not a
+          // directory — throw like everywhere else instead of vanishing
+          // into the dir skip and masquerading as a completed drain.
+          if (e.FileSize !== undefined
+            && (typeof e.FileSize !== 'number' || !Number.isInteger(e.FileSize) || e.FileSize < 0))
+            throw new Error('bad staging listing');
           const bytes = typeof e.FileSize === 'number' ? e.FileSize
             : Array.isArray(e.chunks) ? e.chunks.reduce((s, c) => s + (c?.size ?? 0), 0)
             : null;
@@ -214,9 +220,12 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
       for (const e of entries) {
         if (e == null || typeof e !== 'object' || Array.isArray(e))
           throw new Error('bad staging listing');
-        // Malformed keys throw (fail loudly, like the rest of the
-        // validation); only genuine prefix misses are skipped.
+        // Malformed keys/sizes throw (fail loudly, like the rest of the
+        // validation); only genuine prefix misses are skipped. Sizes are
+        // checked here so a corrupt size fails at list() time instead of
+        // surfacing later in triageStaged().
         if (typeof e.key !== 'string' || !e.key) throw new Error('bad staging listing');
+        if (!Number.isInteger(e.bytes) || e.bytes < 0) throw new Error('bad staging listing');
         if (!e.key.startsWith(prefix)) continue;
         out.push({ ...e, staged: true });
       }
@@ -258,9 +267,16 @@ export function triageStaged(files, config = {}) {
 // mid-way, losing the successful prefix — a retry with the SAME array then
 // fails on the already-drained keys, so re-list() before retrying and drain
 // the fresh inventory instead of reusing a stale one.
+// tierClasses maps tier ids to cloud storage classes and defaults to
+// { 0: 'STANDARD', 1: 'GLACIER_IR' } — configs with 3+ tiers MUST pass an
+// explicit mapping (same shape as the S3 provider's), otherwise the class
+// lookup throws before any I/O.
 // Only an explicit dryRun:false performs any I/O; otherwise returns the
-// intents with applied:false. Cloud must implement put() (the S3 provider
-// does; Azure has no put path and throws here).
+// intents with applied:false. Dry-run echoes the input's validated bytes
+// without reading the pool — only live results carry fetched byte counts,
+// so never pipe dry-run output into report()/accounting.
+// Cloud must implement put() (the S3 provider does; Azure has no put path
+// and throws here).
 export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { dryRun = true, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
   if (!staging || typeof staging.get !== 'function' || typeof staging.remove !== 'function')
     throw new Error('bad staging handle');
