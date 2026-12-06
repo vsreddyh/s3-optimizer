@@ -22,13 +22,57 @@ test('auditDrift reports nowhere, misplaced, and orphan with counts', () => {
   // 'stray' sits in the pool with no record claiming it
   assert.deepEqual(auditDrift(records, stores, { tierMap }), {
     drifts: [
+      { key: 'cold-in-hot', class: 'misplaced', expected: 'archive', found: ['standard'] },
       { key: 'gone', class: 'nowhere', expected: 'standard', found: [] },
       { key: 'hot-in-cold', class: 'misplaced', expected: 'standard', found: ['archive'] },
-      { key: 'cold-in-hot', class: 'misplaced', expected: 'archive', found: ['standard'] },
       { key: 'stray', class: 'orphan', expected: null, found: ['pool'] },
     ],
     counts: { nowhere: 1, misplaced: 2, redundant: 0, orphan: 1 },
   });
+});
+
+test('same inventory in different build order diffs clean', () => {
+  const records = [
+    { key: 'b', tier: 0 },
+    { key: 'a', tier: 1 },
+  ];
+  const storesA = { standard: ['b'], archive: ['a'], pool: [] };
+  const storesB = { pool: [], archive: ['a'], standard: ['b'] };
+  const fromA = auditDrift(records, storesA, { tierMap });
+  const fromB = auditDrift([...records].reverse(), storesB, { tierMap });
+  assert.deepEqual(fromA, fromB);
+  assert.deepEqual(fromA.drifts, []);
+  // found arrays are store-sorted regardless of listing order
+  const multi = auditDrift([{ key: 'd', tier: 0 }], { pool: ['d'], archive: ['d'], standard: ['d'] }, { tierMap });
+  assert.deepEqual(multi.drifts, [
+    { key: 'd', class: 'redundant', expected: 'standard', found: ['archive', 'pool', 'standard'] },
+  ]);
+});
+
+test('empty and gapped tierMaps throw', () => {
+  assert.throws(() => auditDrift([], { pool: [] }, { tierMap: {} }), /bad tierMap/);
+  assert.throws(
+    () => auditDrift([], { standard: [], archive: [] }, { tierMap: { 0: 'standard', 2: 'archive' } }),
+    /no gaps/,
+  );
+  // ...even when the missing tier is never claimed
+  assert.throws(
+    () => auditDrift([{ key: 'a', tier: 0 }], { standard: ['a'] }, { tierMap: { 0: 'standard', 2: 'archive' } }),
+    /no gaps/,
+  );
+});
+
+test('records build from currentTier, never pickTier output', () => {
+  const files = [
+    { key: 'a', bytes: 5, age: 90, currentTier: 1 },
+    { key: 'b', bytes: 5, age: 1, staged: true },
+  ];
+  const records = files.map((f) => f.staged
+    ? { key: f.key, bytes: f.bytes, staged: true }
+    : { key: f.key, bytes: f.bytes, tier: f.currentTier ?? 0 });
+  const stores = { standard: [], archive: ['a'], pool: ['b'] };
+  assert.deepEqual(auditDrift(records, stores, { tierMap }).counts,
+    { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 });
 });
 
 test('extra copies report redundant, orphans aggregate locations', () => {
@@ -41,8 +85,8 @@ test('extra copies report redundant, orphans aggregate locations', () => {
     auditDrift([{ key: 'doubled', tier: 0 }], stores, { tierMap }),
     {
       drifts: [
-        { key: 'doubled', class: 'redundant', expected: 'standard', found: ['standard', 'archive'] },
-        { key: 'stray', class: 'orphan', expected: null, found: ['standard', 'archive'] },
+        { key: 'doubled', class: 'redundant', expected: 'standard', found: ['archive', 'standard'] },
+        { key: 'stray', class: 'orphan', expected: null, found: ['archive', 'standard'] },
       ],
       counts: { nowhere: 0, misplaced: 0, redundant: 1, orphan: 1 },
     },

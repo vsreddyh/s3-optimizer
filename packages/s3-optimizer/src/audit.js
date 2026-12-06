@@ -18,6 +18,13 @@ import { validBytes, validKey, validTier } from './index.js';
 // when staged records exist); a staged record carrying tier/currentTier
 // is contradictory and throws, as is a cloud record carrying both tier
 // and currentTier (one claim per record — merged records must pick one).
+// Build records from engine files by ACTUAL placement, never desired:
+// tier means currentTier (missing reads as 0, like plan()), NOT pickTier()
+// output — auditing desired placement reports false drift on every file the
+// decision wants to move. Staged pool files keep their flag:
+//   files.map((f) => f.staged
+//     ? { key: f.key, bytes: f.bytes, staged: true }
+//     : { key: f.key, bytes: f.bytes, tier: f.currentTier ?? 0 })
 // Four drift classes, worst first:
 //   nowhere   — record claims a tier but the key is in NO store (doc with
 //               no object anywhere; the data may be lost, not just moved).
@@ -44,8 +51,9 @@ import { validBytes, validKey, validTier } from './index.js';
 //               manually placed object, or deleted record that missed).
 //               Converge by removing from the right handle: pool orphans
 //               via staging.remove(), cloud orphans via provider.remove().
-// Returns { drifts: [{ key, class, expected, found }], counts } in record
-// order, then store order — deterministic for CI diffing. Pure reporting:
+// Returns { drifts: [{ key, class, expected, found }], counts } sorted by
+// key (found sorted by store) — same logical inventory diffs clean no
+// matter what order records/listings were built in. Pure reporting:
 // the engine moves bytes but never restores lost ones. Fails fast on
 // corrupt inventory or unknown stores instead of auditing against a
 // broken map.
@@ -64,6 +72,13 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     if (seenStores.has(store)) throw new Error(`duplicate tier store ${store}`);
     seenStores.add(store);
   }
+  // Tier ids must be contiguous 0..n-1 like the engine's own tiers
+  // (resolveTiers enforces it) — a gapped map reports clean on a broken
+  // map instead of failing fast.
+  const ids = Object.keys(tierMap).map(Number).sort((a, b) => a - b);
+  if (ids.length < 1) throw new Error('bad tierMap');
+  if (ids.some((id, i) => id !== i))
+    throw new Error('tierMap must list tiers 0..n-1 with no gaps');
   if (typeof poolStore !== 'string' || !poolStore) throw new Error('bad poolStore');
   // The pool and the cloud are different namespaces/handles — a poolStore
   // colliding with a tier store would collapse staged-expected and
@@ -141,6 +156,13 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     if (!claimed.has(key)) drifts.push({ key, class: 'orphan', expected: null, found: [...found] });
   }
   const counts = { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 };
-  for (const d of drifts) counts[d.class] += 1;
+  for (const d of drifts) {
+    d.found.sort();
+    counts[d.class] += 1;
+  }
+  // Canonical order for CI diffing: same logical inventory diffs clean
+  // no matter what order the records/listings were built in (found arrays
+  // sorted above; each key appears at most once across all classes).
+  drifts.sort((a, b) => (a.key < b.key ? -1 : 1));
   return { drifts, counts };
 }
