@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "s3-optimizer"
+version = "0.1.0"
+description = "Auto-optimize S3 storage: numbered tiers, our own tiering logic, cross-cloud"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
