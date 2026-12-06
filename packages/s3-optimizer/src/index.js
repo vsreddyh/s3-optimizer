@@ -1,6 +1,7 @@
 // s3-optimizer core — 4 inputs, numbered tiers, our own logic.
 // 0 is fastest, bigger is slower. No AWS/Azure smart tiering.
 export { createS3Provider, buildLifecycleRules, normalizeTierClasses, validTags, UPLOAD_CLASSES } from './providers/s3.js';
+export { createAzureProvider, buildAzureLifecycle, AZURE_TIERS } from './providers/azure.js';
 export { prepareUpload, putPrepared } from './upload.js';
 
 // Input 1: env vars — no defaults. Must have buckets, keys, regions.
