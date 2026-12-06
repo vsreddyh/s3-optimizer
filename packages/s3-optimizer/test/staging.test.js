@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { createStaging, triageStaged, promoteStaged, STAGING_BACKENDS } from '../src/staging.js';
-import { plan } from '../src/index.js';
+import { plan, analyze } from '../src/index.js';
 import { checkPromotion } from '../src/fastlane.js';
 
 test('staging backends are minio, seaweed, custom', () => {
@@ -186,10 +186,26 @@ test('plan() and checkPromotion() reject pool files loudly', () => {
   const staged = { key: 'a', bytes: 2, age: 90, staged: true };
   assert.throws(() => plan([staged]), /use triageStaged/);
   assert.throws(() => checkPromotion(staged), /use triageStaged/);
+  assert.throws(() => analyze([staged]), /bucket stats/);
   // unstaged residents still flow as before
   assert.deepEqual(plan([{ key: 'a', bytes: 2, age: 90 }]), [
     { key: 'a', bytes: 2, from: 0, to: 1 },
   ]);
+});
+
+test('staging.list() throws on malformed keys instead of skipping them', async () => {
+  const bad = (entries) => createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: true })),
+      list: async () => entries,
+    },
+  });
+  await assert.rejects(() => bad([{ bytes: 5, age: 0 }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 123, bytes: 5 }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([null]).list(), /bad staging listing/);
 });
 
 test('a failed drain resumes from a fresh list(), not the stale array', async () => {

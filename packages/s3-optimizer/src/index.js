@@ -174,7 +174,9 @@ export function plan(files, config = {}) {
 
 // analyze(): pure bucket stats — no network.
 // files: [{ key, bytes, age, lastRead, lastEdited, currentTier }]
-// NOTE: missing currentTier means tier 0 (new/untiered file).
+// NOTE: missing currentTier means tier 0 (new/untiered file) — but pooled
+// files are rejected (staged:true throws): bucket stats must never be fed
+// pool inventory, or tier-0 bytes and cost projections inflate.
 // Throws on malformed entries (null/undefined/non-object).
 export function analyze(files) {
   if (!Array.isArray(files)) throw new Error('bad files');
@@ -183,6 +185,7 @@ export function analyze(files) {
   for (const f of files) {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (f.staged) throw new Error(`staged file ${f.key}: bucket stats exclude the pool`);
     if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
     seen.add(f.key);
     const size = validBytes(f.key, f.bytes);

@@ -206,7 +206,10 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
       for (const e of entries) {
         if (e == null || typeof e !== 'object' || Array.isArray(e))
           throw new Error('bad staging listing');
-        if (typeof e.key !== 'string' || !e.key.startsWith(prefix)) continue;
+        // Malformed keys throw (fail loudly, like the rest of the
+        // validation); only genuine prefix misses are skipped.
+        if (typeof e.key !== 'string' || !e.key) throw new Error('bad staging listing');
+        if (!e.key.startsWith(prefix)) continue;
         out.push({ ...e, staged: true });
       }
       return out;
