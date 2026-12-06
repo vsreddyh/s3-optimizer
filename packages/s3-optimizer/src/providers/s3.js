@@ -193,6 +193,46 @@ export function createS3Provider(config = {}) {
       });
       return { key, storageClass, applied: true };
     },
+    // remove(): batch delete by key. Takes string keys — map selector output
+    // first: remove(expired.map((e) => e.key), { dryRun: false }).
+    // Only an explicit dryRun:false writes, via DeleteObjects chunked to
+    // <=1000 keys per call (the S3 limit). DeleteObjects returns 200 with
+    // per-key Errors on partial failure without throwing, so each response's
+    // Errors are inspected: failed keys come back as { key, applied: false,
+    // error } instead of being marked deleted. Empty list is a no-op
+    // returning [] without calling the client, so select-then-remove
+    // pipelines need no special-casing when nothing expired. Throws before
+    // any write on bad/duplicate keys.
+    async remove(keys, { dryRun = true } = {}) {
+      if (typeof client.deleteObjects !== 'function') throw new Error('client cannot remove');
+      if (!Array.isArray(keys)) throw new Error('bad keys');
+      const seen = new Set();
+      for (const k of keys) {
+        if (typeof k !== 'string' || !k) throw new Error('bad key');
+        if (seen.has(k)) throw new Error(`duplicate key ${k}`);
+        seen.add(k);
+      }
+      if (keys.length < 1) return [];
+      if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
+      const failed = new Map();
+      for (let i = 0; i < keys.length; i += 1000) {
+        const chunk = keys.slice(i, i + 1000);
+        const res = await client.deleteObjects({
+          Bucket: bucket,
+          Delete: { Objects: chunk.map((Key) => ({ Key })) },
+        });
+        const errs = res?.Errors ?? res?.errors ?? [];
+        if (!Array.isArray(errs)) throw new Error('bad delete response');
+        for (const e of errs) {
+          if (e == null || typeof e !== 'object' || typeof e.Key !== 'string' || !e.Key)
+            throw new Error('bad delete response');
+          failed.set(e.Key, typeof e.Message === 'string' && e.Message ? e.Message : 'delete failed');
+        }
+      }
+      return keys.map((key) => (failed.has(key)
+        ? { key, applied: false, error: failed.get(key) }
+        : { key, applied: true }));
+    },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
     // (missing, null, 0, "") stays dry, so mis-wired options can't write.

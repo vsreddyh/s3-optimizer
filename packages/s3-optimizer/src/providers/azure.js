@@ -155,6 +155,32 @@ export function createAzureProvider({ client, container, tierClasses = { 0: 'Hot
       }
       return out;
     },
+    // remove(): batch delete by key. Takes string keys — map selector output
+    // first: remove(expired.map((e) => e.key), { dryRun: false }).
+    // Only an explicit dryRun:false writes, one deleteBlob call per key
+    // (Azure has no batch delete). Non-atomic like transition(): throws
+    // mid-way leaving earlier blobs deleted. Empty list returns [] without
+    // calling the client. Throws before any write on bad/duplicate keys.
+    async remove(keys, { dryRun = true } = {}) {
+      if (typeof client.deleteBlob !== 'function') throw new Error('client cannot remove');
+      if (!Array.isArray(keys)) throw new Error('bad keys');
+      const seen = new Set();
+      for (const k of keys) {
+        if (typeof k !== 'string' || !k) throw new Error('bad key');
+        if (seen.has(k)) throw new Error(`duplicate key ${k}`);
+        seen.add(k);
+      }
+      const out = [];
+      for (const k of keys) {
+        if (dryRun !== false) {
+          out.push({ key: k, applied: false });
+          continue;
+        }
+        await client.deleteBlob({ container, blob: k });
+        out.push({ key: k, applied: true });
+      }
+      return out;
+    },
     // Only an explicit dryRun:false writes. Single Put, atomic replace.
     // WARNING: the management policy is ACCOUNT-wide — replacing it DELETES
     // pre-existing rules not included here, including rules for OTHER
