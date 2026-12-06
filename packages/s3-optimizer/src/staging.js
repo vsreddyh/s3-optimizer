@@ -287,11 +287,13 @@ export function triageStaged(files, config = {}) {
 // fails on the already-drained keys, so re-list() before retrying and drain
 // the fresh inventory instead of reusing a stale one.
 // tierClasses maps tier ids to cloud storage classes and defaults to
-// { 0: 'STANDARD', 1: 'GLACIER_IR' } — configs with 3+ tiers MUST supply a
-// mapping or the lookup throws before any I/O. It is read from the options
-// object, with config.tierClasses as fallback (the S3-provider position),
-// so operators who put it alongside tiers/thresholds still drain fine;
-// an explicit options mapping wins when both are present.
+// { 0: 'STANDARD', 1: 'GLACIER_IR' }. Supply a mapping covering every tier
+// your decision can reach: the default checks only ever return 0/1, so
+// plain age-based configs never need one — but a custom tieringFunction
+// reaching tier 2+ throws `no class for tier` before any I/O without it.
+// Read from the options object, with config.tierClasses as fallback (the
+// S3-provider position), so operators who put it alongside tiers/thresholds
+// still drain fine; an explicit options mapping wins when both are present.
 // Only an explicit dryRun:false performs any I/O; otherwise returns the
 // intents with applied:false. Dry-run echoes the input's validated bytes
 // without reading the pool — only live results carry fetched byte counts,
@@ -319,7 +321,17 @@ export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { 
     // stale/hand-built files list must not rewrite accounting downstream.
     // (Dry-run has no fetch, so it echoes the validated input bytes.)
     await cloud.put({ key: intent.key, body, storageClass }, { dryRun: false });
-    await staging.remove([intent.key], { dryRun: false });
+    // applied:true means drained — uploaded AND deleted. A remove that
+    // reports applied:false (or a malformed result) throws instead of
+    // masquerading as a completed drain; the cloud copy already exists, so
+    // retrying after re-list() re-uploads idempotently and retries delete.
+    // (Adapters that claim applied:true without deleting violate the
+    // createStaging contract — that lie is undetectable without re-reading.)
+    const removed = await staging.remove([intent.key], { dryRun: false });
+    if (!Array.isArray(removed) || removed.length !== 1
+      || removed[0] == null || typeof removed[0] !== 'object')
+      throw new Error('bad staging remove result');
+    if (removed[0].applied !== true) throw new Error(`pool delete failed for ${intent.key}`);
     out.push({ key: intent.key, bytes: body.length, to: intent.to, storageClass, applied: true });
   }
   return out;

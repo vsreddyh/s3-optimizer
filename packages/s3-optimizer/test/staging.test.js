@@ -341,6 +341,40 @@ test('promoteStaged reports fetched body bytes, not stale input bytes', async ()
   );
 });
 
+test('promoteStaged throws when the pool delete reports failure', async () => {
+  const staged = new Map([['a', Buffer.from('a')]]);
+  const puts = [];
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => staged.get(k),
+      remove: async (ks) => ks.map((key) => ({ key, applied: false })),
+      list: async () => [],
+    },
+  });
+  const cloud = { put: async ({ key }) => { puts.push(key); } };
+  await assert.rejects(
+    () => promoteStaged(staging, cloud, [{ key: 'a', bytes: 1, age: 1, staged: true }], {}, { dryRun: false }),
+    /pool delete failed for a/,
+  );
+  assert.ok(staged.has('a')); // pool copy kept — retry after re-list()
+  assert.deepEqual(puts, ['a']); // cloud copy exists — retry re-uploads idempotently
+  const malformed = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => staged.get(k),
+      remove: async () => ({}),
+      list: async () => [],
+    },
+  });
+  await assert.rejects(
+    () => promoteStaged(malformed, cloud, [{ key: 'a', bytes: 1, age: 1, staged: true }], {}, { dryRun: false }),
+    /bad staging remove result/,
+  );
+});
+
 test('promoteStaged takes explicit tierClasses for 3+ tiers', async () => {
   const staged = new Map([['mid', Buffer.from('mid')]]);
   const staging = createStaging({
