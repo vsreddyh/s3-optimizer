@@ -66,11 +66,17 @@ function minioAdapter(client, bucket) {
       const items = await collectStream(client.listObjectsV2(bucket, prefix, true));
       return items
         .filter((o) => o && typeof o.name === 'string' && o.name)
-        .map((o) => ({
-          key: o.name,
-          bytes: o.size ?? 0,
-          age: Math.max(0, (Date.now() - new Date(o.lastModified).getTime()) / 86400000),
-        }));
+        .map((o) => {
+          // lastModified can be missing on odd objects — read as age 0
+          // (newborn) like the seaweed path instead of emitting NaN, which
+          // would throw in triageStaged and block the whole cron drain.
+          const t = new Date(o.lastModified).getTime();
+          return {
+            key: o.name,
+            bytes: o.size ?? 0,
+            age: Number.isNaN(t) ? 0 : Math.max(0, (Date.now() - t) / 86400000),
+          };
+        });
     },
   };
 }
@@ -123,6 +129,10 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
         for (const e of entries) {
           if (e == null || typeof e !== 'object' || typeof e.FullPath !== 'string') continue;
           const full = e.FullPath.replace(/^\/+/, '');
+          // Skip entries outside the prefix dir — without this, slicing a
+          // foreign path produces a garbage key that promoteStaged() would
+          // then upload to the cloud.
+          if (dir && full !== dir && !full.startsWith(`${dir}/`)) continue;
           const rel = dir ? full.slice(dir.length + 1) : full;
           if (!rel) continue;
           const bytes = typeof e.FileSize === 'number' ? e.FileSize
@@ -219,20 +229,22 @@ export function triageStaged(files, config = {}) {
   });
 }
 
-// promoteStaged(): drains pool intents to the cloud. For each intent it
-// reads the bytes from staging, puts them to the cloud under the intent's
-// tier class, and deletes the staged copy ONLY after the put succeeds —
-// that order is the whole point: put-then-delete can orphan a cloud copy
-// on crash, but delete-then-put would lose data.
+// promoteStaged(): drains pooled files to the cloud. Takes STAGED FILES
+// (pool inventory — pass staging.list() output here, NOT triageStaged()
+// output) and re-triages internally, so there is exactly one decision point.
+// For each intent it reads the bytes from staging, puts them to the cloud
+// under the intent's tier class, and deletes the staged copy ONLY after the
+// put succeeds — that order is the whole point: put-then-delete can orphan
+// a cloud copy on crash, but delete-then-put would lose data.
 // Only an explicit dryRun:false performs any I/O; otherwise returns the
 // intents with applied:false. Cloud must implement put() (the S3 provider
 // does; Azure has no put path and throws here).
-export async function promoteStaged(staging, cloud, files, config = {}, { dryRun = true, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
+export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { dryRun = true, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
   if (!staging || typeof staging.get !== 'function' || typeof staging.remove !== 'function')
     throw new Error('bad staging handle');
   if (!cloud || typeof cloud.put !== 'function') throw new Error('cloud cannot put');
   const classes = normalizeTierClasses(tierClasses);
-  const intents = triageStaged(files, config);
+  const intents = triageStaged(stagedFiles, config);
   for (const intent of intents) {
     if (!Object.hasOwn(classes, intent.to)) throw new Error(`no class for tier ${intent.to}`);
   }

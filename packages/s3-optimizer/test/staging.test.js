@@ -65,6 +65,20 @@ test('minio backend maps to the minio-js client', async () => {
   assert.throws(() => createStaging({ backend: 'minio', client: {}, bucket: 'pool' }), /cannot stage/);
 });
 
+test('minio objects without lastModified read as age 0, not NaN', async () => {
+  const client = {
+    putObject: async () => {},
+    getObject: async () => { throw new Error('empty'); },
+    removeObject: async () => {},
+    listObjectsV2: () => Readable.from([{ name: 'odd', size: 5 }]),
+  };
+  const staging = createStaging({ client, bucket: 'pool' });
+  const listed = await staging.list();
+  assert.deepEqual(listed, [{ key: 'odd', bytes: 5, age: 0, staged: true }]);
+  // composes into triage instead of throwing bad age and blocking the drain
+  assert.deepEqual(triageStaged(listed), [{ key: 'odd', bytes: 5, to: 0 }]);
+});
+
 test('seaweed backend speaks the filer HTTP API', async () => {
   const calls = [];
   const files = new Map([['cold', { size: 20, mtime: '2026-09-01T00:00:00Z' }]]);
@@ -110,6 +124,25 @@ test('seaweed backend speaks the filer HTTP API', async () => {
   assert.ok(!files.has('hot'));
   await assert.rejects(() => staging.get('missing'), /failed: 404/);
   assert.throws(() => createStaging({ backend: 'seaweed' }), /bad filerBase/);
+});
+
+test('seaweed list() with a prefix skips entries outside it', async () => {
+  const fetchFn = async () => ({
+    ok: true, status: 200,
+    json: async () => ({
+      Entries: [
+        { FullPath: '/pool/ok', Mtime: '2026-09-01T00:00:00Z', chunks: [{ size: 7 }] },
+        { FullPath: '/other/bad', Mtime: '2026-09-01T00:00:00Z', chunks: [{ size: 7 }] },
+        { FullPath: '/pool', Mtime: '2026-09-01T00:00:00Z' },
+      ],
+      ShouldDisplayLoadMore: false, LastFileName: '',
+    }),
+    arrayBuffer: async () => new ArrayBuffer(0),
+  });
+  const staging = createStaging({ backend: 'seaweed', filerBase: 'http://filer:8888', prefix: 'pool', fetchFn });
+  const listed = await staging.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].key, 'ok');
 });
 
 test('custom backend accepts any adapter with the four functions', async () => {
@@ -204,6 +237,13 @@ test('promoteStaged drains the pool put-then-delete', async () => {
     /boom/,
   );
   assert.ok(staged.has('hot'));
+  // promoteStaged takes staged files, not triage intents — it re-triages
+  // internally, so passing triageStaged() output throws instead of
+  // double-deciding or misreading intent fields as file metadata
+  await assert.rejects(
+    () => promoteStaged(staging, cloud, [{ key: 'hot', bytes: 10, to: 0 }], {}, { dryRun: false }),
+    /not staged/,
+  );
   await assert.rejects(() => promoteStaged({}, cloud, files, {}, { dryRun: false }), /bad staging handle/);
   await assert.rejects(() => promoteStaged(staging, {}, files, {}, { dryRun: false }), /cannot put/);
   // pool drained above, so re-stage cold: tier 2 has no class in the default map.
