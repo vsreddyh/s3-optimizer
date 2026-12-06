@@ -7,7 +7,9 @@ import { normalizeTierClasses } from './providers/s3.js';
 // directly to their cold tier (one write instead of write-then-transition).
 // Pool files are NOT S3 objects in our model — plan()/transition() assume a
 // bucket-resident object to copy, so staged files go through triageStaged()
-// (upload intents) and never through plan().
+// (upload intents) and never through plan(): plan() and checkPromotion()
+// both reject staged:true loudly, and pool list() output carries the stamp
+// so it feeds triageStaged() with no mapping step.
 //
 // Backend selection mirrors tiers (default minio, preset seaweed, custom):
 //   createStaging({ client, bucket })                          -> minio (default)
@@ -184,7 +186,13 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
     async list() {
       const entries = await inner.list();
       if (!Array.isArray(entries)) throw new Error('bad staging listing');
-      return entries;
+      // Pool inventory IS staged — stamp it so list() feeds triageStaged()
+      // directly with no mapping step for operators to forget.
+      return entries.map((e) => {
+        if (e == null || typeof e !== 'object' || Array.isArray(e))
+          throw new Error('bad staging listing');
+        return { ...e, staged: true };
+      });
     },
   };
 }

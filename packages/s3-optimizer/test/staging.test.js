@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import { createStaging, triageStaged, promoteStaged, STAGING_BACKENDS } from '../src/staging.js';
+import { plan } from '../src/index.js';
+import { checkPromotion } from '../src/fastlane.js';
 
 test('staging backends are minio, seaweed, custom', () => {
   assert.ok(STAGING_BACKENDS.has('minio') && STAGING_BACKENDS.has('seaweed') && STAGING_BACKENDS.has('custom'));
@@ -125,6 +127,36 @@ test('custom backend accepts any adapter with the four functions', async () => {
   assert.equal((await staging.list()).length, 1);
   assert.throws(() => createStaging({ backend: 'custom', adapter: { put() {} } }), /cannot get/);
   assert.throws(() => createStaging({ backend: 'nope' }), /bad staging backend/);
+});
+
+test('pool list() feeds triageStaged() with no mapping step', async () => {
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: true })),
+      list: async () => [
+        { key: 'hot', bytes: 10, age: 1 },
+        { key: 'cold', bytes: 20, age: 90 },
+      ],
+    },
+  });
+  // the exact sequence the README shows for the cron pass
+  assert.deepEqual(triageStaged(await staging.list()), [
+    { key: 'hot', bytes: 10, to: 0 },
+    { key: 'cold', bytes: 20, to: 1 },
+  ]);
+});
+
+test('plan() and checkPromotion() reject pool files loudly', () => {
+  const staged = { key: 'a', bytes: 2, age: 90, staged: true };
+  assert.throws(() => plan([staged]), /use triageStaged/);
+  assert.throws(() => checkPromotion(staged), /use triageStaged/);
+  // unstaged residents still flow as before
+  assert.deepEqual(plan([{ key: 'a', bytes: 2, age: 90 }]), [
+    { key: 'a', bytes: 2, from: 0, to: 1 },
+  ]);
 });
 
 test('promoteStaged drains the pool put-then-delete', async () => {

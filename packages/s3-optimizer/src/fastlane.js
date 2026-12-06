@@ -17,6 +17,7 @@ export function checkPromotion(file, config = {}) {
   if (file == null || typeof file !== 'object' || Array.isArray(file))
     throw new Error('bad file entry');
   validKey(file.key);
+  if (file.staged) throw new Error(`staged file ${file.key}: use triageStaged`);
   const size = validBytes(file.key, file.bytes);
   const from = validTier(file.key, file.currentTier ?? 0);
   const to = pickTier(file, config);

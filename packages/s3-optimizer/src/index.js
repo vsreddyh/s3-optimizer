@@ -148,7 +148,10 @@ function clampTier(tier, config) {
 // finite non-negative integer size; report() re-validates on receipt.
 // Throws on missing/non-string/empty key, malformed entries,
 // bad currentTier.
-// NOTE: missing currentTier means tier 0 (new/untiered file).
+// NOTE: missing currentTier means tier 0 (new/untiered file) — but pooled
+// files are NOT new/untiered residents: anything with staged:true belongs to
+// triageStaged() and is rejected here, so a pool listing piped to plan()
+// fails loudly instead of emitting copies for objects that don't exist.
 export function plan(files, config = {}) {
   if (!Array.isArray(files)) throw new Error('bad files');
   validConfig(config);
@@ -156,6 +159,7 @@ export function plan(files, config = {}) {
   return files.map((f) => {
     if (f == null || typeof f !== 'object') throw new Error('bad file entry');
     validKey(f.key);
+    if (f.staged) throw new Error(`staged file ${f.key}: use triageStaged`);
     if (seen.has(f.key)) throw new Error(`duplicate file ${f.key}`);
     seen.add(f.key);
     const from = validTier(f.key, f.currentTier ?? 0);
