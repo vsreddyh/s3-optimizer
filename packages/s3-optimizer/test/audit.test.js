@@ -49,6 +49,55 @@ test('extra copies report redundant, orphans aggregate locations', () => {
   );
 });
 
+test('unused tiers need no listing, but unknown store names throw', () => {
+  // single-store inventory: tier 1 unused, no archive key at all — fine
+  assert.deepEqual(
+    auditDrift([{ key: 'a', tier: 0 }], { standard: ['a'] }, { tierMap }),
+    { drifts: [], counts: { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 } },
+  );
+  // ...but a claimed tier whose store is missing still fails fast
+  assert.throws(
+    () => auditDrift([{ key: 'a', tier: 1 }], { standard: [] }, { tierMap }),
+    /unknown store archive/,
+  );
+  // ...and so does a listing under a name no map knows (typo'd tierMap
+  // would otherwise silently orphan the whole store)
+  assert.throws(
+    () => auditDrift([], { standard: [], cdn: ['x'] }, { tierMap }),
+    /unknown store cdn/,
+  );
+});
+
+test('staged records carrying a tier claim throw', () => {
+  const stores = { standard: [], archive: [], pool: ['a'] };
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, tier: 999 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, tier: 1 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, currentTier: 0 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+});
+
+test('stores take key strings — object listings must be mapped first', () => {
+  const listObjs = [{ key: 'a', bytes: 5, age: 1, staged: true }];
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true }], { standard: [], archive: [], pool: listObjs }, { tierMap }),
+    /bad listed key/,
+  );
+  // the documented mapping composes
+  const stores = { standard: [], archive: [], pool: listObjs.map((e) => e.key) };
+  assert.deepEqual(auditDrift([{ key: 'a', staged: true }], stores, { tierMap }), {
+    drifts: [],
+    counts: { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 },
+  });
+});
+
 test('cloud-only estates need no pool store', () => {
   assert.deepEqual(
     auditDrift([{ key: 'a', tier: 0 }], { standard: ['a'], archive: [] }, { tierMap }),
@@ -84,7 +133,7 @@ test('auditDrift fails fast on corrupt inventory or unknown stores', () => {
   assert.throws(() => auditDrift([], stores, { tierMap: { 0: '' } }), /bad store for tier/);
   assert.throws(() => auditDrift([], stores, { tierMap: { 0: 'missing' } }), /unknown store/);
   // a bad poolStore only bites when staged records actually need it
-  const empty = { standard: [], archive: [], pool: [] };
+  const empty = { standard: [], archive: [] };
   assert.deepEqual(auditDrift([], empty, { tierMap, poolStore: 'missing' }).counts,
     { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 });
   assert.throws(

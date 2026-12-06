@@ -2,10 +2,15 @@ import { validBytes, validKey, validTier } from './index.js';
 
 // auditDrift(): pure cross-store audit — what the engine believes vs what
 // the stores actually hold. Records are claimed placement
-// ([{ key, bytes?, tier, staged? }]); stores maps store names to key lists
-// ({ standard: [...], archive: [...], pool: [...] }); tierMap says which
-// store each tier lives in ({ 0: 'standard', 1: 'archive' }). Staged files
-// are expected in poolStore (default 'pool').
+// ([{ key, bytes?, tier, staged? }]); stores maps store names to KEY
+// STRINGS ({ standard: ['a', ...], ... }) — map list()/selector objects
+// first ({ pool: (await staging.list()).map((e) => e.key) }), the same
+// mapping step the remove() paths document. tierMap says which store each
+// tier lives in ({ 0: 'standard', 1: 'archive' }); every listed store must
+// be a tierMap value or poolStore, but unused tiers need no listing.
+// Staged files are expected in poolStore (default 'pool', only required
+// when staged records exist); a staged record carrying tier/currentTier
+// is contradictory and throws.
 // Four drift classes, worst first:
 //   nowhere   — record claims a tier but the key is in NO store (doc with
 //               no object anywhere; the data may be lost, not just moved).
@@ -13,13 +18,19 @@ import { validBytes, validKey, validTier } from './index.js';
 //               from backup, then the record matches again.
 //   misplaced — key exists, but not in its claimed store (tier says hot,
 //               the only copy sits in the cold store, or vice versa).
-//               Converge by putting the bytes to the expected store and
-//               removing the stray copy — plan() alone won't do it, because
-//               it converges on the tiering decision, not on audit's
-//               expected store (a correctly-classified-but-wrongly-stored
-//               object emits no move).
+//               Converge with the handles owning each side: put the bytes to
+//               the expected store (staging.put when expected is the pool,
+//               cloud put otherwise) and remove the stray copy from its
+//               store (staging.remove() for pool strays, provider remove()
+//               for cloud strays). plan() alone won't do it, because it
+//               converges on the tiering decision, not on audit's expected
+//               store (a correctly-classified-but-wrongly-stored object
+//               emits no move).
 //   redundant — the claimed store HAS a copy, plus extra copies elsewhere
-//               (unaccounted cost). Converge by removing the extra copies.
+//               (unaccounted cost). Converge by removing the extras from
+//               their stores (pool extras via staging.remove(), cloud
+//               extras via provider remove()) — removing via the wrong
+//               handle deletes the good copy and turns this into misplaced.
 //   orphan    — key sits in stores no record claims (leaked upload,
 //               manually placed object, or deleted record that missed).
 //               Converge by removing from the right handle: pool orphans
@@ -38,9 +49,15 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
   for (const [tier, store] of Object.entries(tierMap)) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
     if (typeof store !== 'string' || !store) throw new Error(`bad store for tier ${tier}`);
-    if (!Object.hasOwn(stores, store)) throw new Error(`unknown store ${store}`);
   }
   if (typeof poolStore !== 'string' || !poolStore) throw new Error('bad poolStore');
+  // Every listed store must be a known name (a tierMap value or poolStore)
+  // — otherwise a typo'd tierMap would silently orphan a whole store
+  // instead of throwing a config error. Unused tiers need no listing.
+  const known = new Set([...Object.values(tierMap), poolStore]);
+  for (const name of Object.keys(stores)) {
+    if (!known.has(name)) throw new Error(`unknown store ${name}`);
+  }
   // poolStore only has to exist when something is actually staged there —
   // a cloud-only estate should not need a dummy pool: [] entry.
   let needsPool = false;
@@ -51,12 +68,20 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     if (claimed.has(r.key)) throw new Error(`duplicate record for ${r.key}`);
     if (r.bytes !== undefined) validBytes(r.key, r.bytes);
     if (r.staged) {
+      // A staged file lives in no cloud tier — a co-present tier claim is
+      // contradictory (which store is expected?), so fail instead of
+      // silently auditing against one half of a corrupt record.
+      if (r.tier !== undefined || r.currentTier !== undefined)
+        throw new Error(`staged file has tier claim ${r.key}`);
       needsPool = true;
       claimed.set(r.key, poolStore);
       continue;
     }
     const expected = tierMap[validTier(r.key, r.tier)];
     if (expected === undefined) throw new Error(`no store for tier ${r.tier}`);
+    // Like poolStore, tier stores are only required when actually claimed —
+    // a tier with zero files should not force a dummy empty listing.
+    if (!Object.hasOwn(stores, expected)) throw new Error(`unknown store ${expected}`);
     claimed.set(r.key, expected);
   }
   if (needsPool && !Object.hasOwn(stores, poolStore)) throw new Error(`unknown store ${poolStore}`);
