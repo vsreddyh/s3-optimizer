@@ -30,7 +30,7 @@ test('azure transition dryRun and apply', async () => {
   assert.equal(client.tiers.length, 0);
   const live = await az.transition(moves, { dryRun: false });
   assert.equal(live[0].applied, true);
-  assert.deepEqual(client.tiers[0], { container: 'c', blob: 'a', tier: 'Cool' });
+  assert.deepEqual(client.tiers[0], { container: 'c', blob: 'a', tier: 'Cool', rehydratePriority: 'Standard' });
   await assert.rejects(() => az.transition([{ key: 'a', from: 0, to: 9 }], { dryRun: false }), /no class/);
   await assert.rejects(() => az.transition([{ key: 'a', from: 0, to: 1 }, { key: 'a', from: 0, to: 1 }], { dryRun: false }), /duplicate move/);
 });
@@ -46,10 +46,21 @@ test('azure builder groups tiers and validates', () => {
   assert.equal(rules[0].name, 's3-optimizer-tier-1-2');
   assert.throws(() => buildAzureLifecycle({ tierClasses: { 0: 'Hot' }, transitions: [{ tier: 1, days: 1 }] }), /bad transition tier/);
   assert.throws(() => buildAzureLifecycle({ tierClasses: { 0: 'Hot', 1: 'Cool' }, transitions: [{ tier: 1, days: 30 }, { tier: 1, days: 60 }] }), /duplicate tier/);
+  assert.throws(() => buildAzureLifecycle({
+    tierClasses: { 0: 'Hot', 1: 'Hot' }, transitions: [{ tier: 1, days: 30 }],
+  }), /tierToHot needs Premium/);
+  assert.throws(() => buildAzureLifecycle({
+    tierClasses: { 0: 'Hot', 1: 'Archive', 2: 'Cool' },
+    transitions: [{ tier: 1, days: 30 }, { tier: 2, days: 60 }],
+  }), /warming transition/);
+  assert.throws(() => buildAzureLifecycle({
+    tierClasses: { 0: 'Hot', 1: 'Cool' },
+    transitions: [{ tier: 1, days: 30, prefix: 'a/b' }, { tier: 1, days: 30, prefix: 'a-b' }],
+  }), /duplicate rule ID/);
   const withDelete = buildAzureLifecycle({
     tierClasses: { 0: 'Hot', 1: 'Cool' }, transitions: [{ tier: 1, days: 30 }], deleteAfterDays: 365,
   });
-  assert.deepEqual(withDelete[0].definition.actions.delete, { daysAfterModificationGreaterThan: 365 });
+  assert.deepEqual(withDelete[0].definition.actions.baseBlob.delete, { daysAfterModificationGreaterThan: 365 });
 });
 
 test('azure setLifecycle validates and applies', async () => {
@@ -64,4 +75,24 @@ test('azure setLifecycle validates and applies', async () => {
   assert.deepEqual(client.policies[0], { container: 'c', policy: { rules } });
   await assert.rejects(() => az.setLifecycle([], { dryRun: false }), /bad rules/);
   await assert.rejects(() => az.setLifecycle([{ name: '' }], { dryRun: false }), /bad rule/);
+  await assert.rejects(() => az.setLifecycle([{ name: 'x', enabled: true }], { dryRun: false }), /bad rule definition/);
+  await assert.rejects(() => az.setLifecycle([{
+    name: 'x', enabled: true, definition: { filters: { blobTypes: ['blockBlob'] }, actions: { baseBlob: {} } },
+  }], { dryRun: false }), /no action/);
+  await assert.rejects(() => az.setLifecycle([{
+    name: 'x', enabled: true,
+    definition: { filters: { blobTypes: ['blockBlob'] }, actions: { baseBlob: { tierToCool: { daysAfterModificationGreaterThan: 0 } } } },
+  }], { dryRun: false }), /bad rule tier action/);
+  await assert.rejects(() => az.setLifecycle([{
+    name: 'x', enabled: true,
+    definition: { filters: {}, actions: { baseBlob: {} } },
+  }], { dryRun: false }), /bad rule filters/);
+});
+
+test('rehydratePriority validated and forwarded', async () => {
+  const client = mockClient();
+  const az = createAzureProvider({ client, container: 'c' });
+  await assert.rejects(() => az.transition(moves, { dryRun: false, rehydratePriority: 'Fast' }), /bad rehydratePriority/);
+  await az.transition(moves, { dryRun: false, rehydratePriority: 'High' });
+  assert.equal(client.tiers[0].rehydratePriority, 'High');
 });
