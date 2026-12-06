@@ -35,8 +35,9 @@ console.log(report(before, moves).savings); // > 0 means it pays
 
 // 3. Apply through a provider. The SDK client is injected (wrapped),
 //    so tests run offline and you control credentials.
+const sdk = new S3Client({ region: 'us-east-1' }); // your configured client
 const s3 = createS3Provider({
-  client: { copyObject: (p) => new S3Client({}).send(new CopyObjectCommand(p)) },
+  client: { copyObject: (p) => sdk.send(new CopyObjectCommand(p)) },
   bucket: 'assets',
 });
 await s3.transition(moves); // dry run: [{ ..., applied: false }], zero SDK calls
@@ -104,13 +105,15 @@ Providers execute moves. Clients are injected as tiny method bags, so tests
 run offline and real SDKs get wrapped in one line:
 
 ```js
-// S3 (AWS SDK v3 has no .copyObject method — wrap it once)
+// S3 (AWS SDK v3 has no .copyObject method — wrap your configured client once)
+import { S3Client } from '@aws-sdk/client-s3';
+const sdk = new S3Client({ region: 'us-east-1' });
 const s3 = createS3Provider({
   client: {
-    copyObject: (p) => s3.send(new CopyObjectCommand(p)),
-    putObject: (p) => s3.send(new PutObjectCommand(p)),
-    deleteObjects: (p) => s3.send(new DeleteObjectsCommand(p)),
-    putBucketLifecycleConfiguration: (p) => s3.send(new PutBucketLifecycleConfigurationCommand(p)),
+    copyObject: (p) => sdk.send(new CopyObjectCommand(p)),
+    putObject: (p) => sdk.send(new PutObjectCommand(p)),
+    deleteObjects: (p) => sdk.send(new DeleteObjectsCommand(p)),
+    putBucketLifecycleConfiguration: (p) => sdk.send(new PutBucketLifecycleConfigurationCommand(p)),
   },
   bucket: 'assets',
   tierClasses: { 0: 'STANDARD', 1: 'GLACIER_IR' }, // tier 0 must stay STANDARD
@@ -156,9 +159,9 @@ until the tier settles.
 ```js
 import { prepareUpload, putPrepared } from 's3-optimizer';
 
-const prepared = prepareUpload({ key, body, fields: { age: 0 }, config });
+const prepared = prepareUpload({ key, bytes: body, fields: { age: 0 }, config });
 // { key, sha256, tier, storageClass } — tier picked by the same pickTier
-await putPrepared(s3, prepared, body, { tags: { project: 'site' } });
+await putPrepared(s3, prepared, body, { tags: { project: 'site' }, dryRun: false });
 ```
 
 `prepareUpload()` hashes, tiers, and classifies without touching the network.
