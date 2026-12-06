@@ -193,16 +193,23 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
       if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
       return inner.remove(keys);
     },
-    async list() {
-      const entries = await inner.list();
+    async list(prefix = '') {
+      // Key-prefix filter, applied here so all backends behave identically:
+      // minio also pushes it to listObjectsV2 server-side, seaweed and
+      // custom adapters filter through this same line.
+      if (typeof prefix !== 'string') throw new Error('bad staging prefix');
+      const entries = await inner.list(prefix);
       if (!Array.isArray(entries)) throw new Error('bad staging listing');
       // Pool inventory IS staged — stamp it so list() feeds triageStaged()
       // directly with no mapping step for operators to forget.
-      return entries.map((e) => {
+      const out = [];
+      for (const e of entries) {
         if (e == null || typeof e !== 'object' || Array.isArray(e))
           throw new Error('bad staging listing');
-        return { ...e, staged: true };
-      });
+        if (typeof e.key !== 'string' || !e.key.startsWith(prefix)) continue;
+        out.push({ ...e, staged: true });
+      }
+      return out;
     },
   };
 }
@@ -236,6 +243,10 @@ export function triageStaged(files, config = {}) {
 // under the intent's tier class, and deletes the staged copy ONLY after the
 // put succeeds — that order is the whole point: put-then-delete can orphan
 // a cloud copy on crash, but delete-then-put would lose data.
+// Non-atomic across files like transition(): applies in order and throws
+// mid-way, losing the successful prefix — a retry with the SAME array then
+// fails on the already-drained keys, so re-list() before retrying and drain
+// the fresh inventory instead of reusing a stale one.
 // Only an explicit dryRun:false performs any I/O; otherwise returns the
 // intents with applied:false. Cloud must implement put() (the S3 provider
 // does; Azure has no put path and throws here).

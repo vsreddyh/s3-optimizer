@@ -192,6 +192,71 @@ test('plan() and checkPromotion() reject pool files loudly', () => {
   ]);
 });
 
+test('a failed drain resumes from a fresh list(), not the stale array', async () => {
+  const staged = new Map([
+    ['a', Buffer.from('a')],
+    ['b', Buffer.from('b')],
+  ]);
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => {
+        if (!staged.has(k)) throw new Error(`NoSuchKey ${k}`);
+        return staged.get(k);
+      },
+      remove: async (ks) => { ks.forEach((k) => staged.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [...staged.keys()].map((key) => ({ key, bytes: 1, age: 1 })),
+    },
+  });
+  const flaky = { put: async ({ key }) => { if (key === 'b') throw new Error('boom-b'); } };
+  const files = [
+    { key: 'a', bytes: 1, age: 1, staged: true },
+    { key: 'b', bytes: 1, age: 1, staged: true },
+  ];
+  await assert.rejects(() => promoteStaged(staging, flaky, files, {}, { dryRun: false }), /boom-b/);
+  assert.deepEqual([...staged.keys()], ['b']); // 'a' drained, 'b' kept
+  await assert.rejects(() => promoteStaged(staging, flaky, files, {}, { dryRun: false }), /NoSuchKey a/);
+  const good = { put: async () => {} };
+  assert.deepEqual(await promoteStaged(staging, good, await staging.list(), {}, { dryRun: false }), [
+    { key: 'b', bytes: 1, to: 0, storageClass: 'STANDARD', applied: true },
+  ]);
+  assert.equal(staged.size, 0);
+});
+
+test('staging.list(prefix) filters identically on every backend', async () => {
+  const mem = new Map([['hot/a', 1], ['cold/b', 2]]);
+  const custom = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: true })),
+      list: async () => [...mem.keys()].map((key) => ({ key, bytes: mem.get(key), age: 0 })),
+    },
+  });
+  assert.deepEqual((await custom.list('hot/')).map((e) => e.key), ['hot/a']);
+  assert.equal((await custom.list()).length, 2);
+  await assert.rejects(() => custom.list(42), /bad staging prefix/);
+
+  const seen = [];
+  const minio = createStaging({
+    backend: 'minio',
+    client: {
+      putObject: async () => {},
+      getObject: async () => { throw new Error('empty'); },
+      removeObject: async () => {},
+      listObjectsV2: (b, prefix) => {
+        seen.push(prefix);
+        return Readable.from([{ name: 'hot/a', size: 1 }, { name: 'cold/b', size: 2 }]);
+      },
+    },
+    bucket: 'pool',
+  });
+  assert.deepEqual((await minio.list('hot/')).map((e) => e.key), ['hot/a']);
+  assert.deepEqual(seen, ['hot/']); // forwarded server-side too
+});
+
 test('promoteStaged drains the pool put-then-delete', async () => {
   const staged = new Map([
     ['hot', Buffer.from('H'.repeat(10))],
