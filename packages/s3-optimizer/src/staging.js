@@ -64,19 +64,22 @@ function minioAdapter(client, bucket) {
     },
     async list(prefix = '') {
       const items = await collectStream(client.listObjectsV2(bucket, prefix, true));
-      return items
-        .filter((o) => o && typeof o.name === 'string' && o.name)
-        .map((o) => {
-          // lastModified can be missing on odd objects — read as age 0
-          // (newborn) like the seaweed path instead of emitting NaN, which
-          // would throw in triageStaged and block the whole cron drain.
-          const t = new Date(o.lastModified).getTime();
-          return {
-            key: o.name,
-            bytes: o.size ?? 0,
-            age: Number.isNaN(t) ? 0 : Math.max(0, (Date.now() - t) / 86400000),
-          };
-        });
+      if (!Array.isArray(items)) throw new Error('bad staging listing');
+      // Corrupt entries throw like the outer wrapper does for custom
+      // adapters — a silent skip would masquerade as a completed drain.
+      return items.map((o) => {
+        if (o == null || typeof o !== 'object' || Array.isArray(o)) throw new Error('bad staging listing');
+        if (typeof o.name !== 'string' || !o.name) throw new Error('bad staging listing');
+        // lastModified can be missing on odd objects — read as age 0
+        // (newborn) instead of emitting NaN, which would throw in
+        // triageStaged and block the whole cron drain.
+        const t = new Date(o.lastModified).getTime();
+        return {
+          key: o.name,
+          bytes: o.size ?? 0,
+          age: Number.isNaN(t) ? 0 : Math.max(0, (Date.now() - t) / 86400000),
+        };
+      });
     },
   };
 }
@@ -127,7 +130,12 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
         const entries = data?.Entries;
         if (!Array.isArray(entries)) throw new Error('bad seaweed listing');
         for (const e of entries) {
-          if (e == null || typeof e !== 'object' || typeof e.FullPath !== 'string') continue;
+          // Structurally corrupt entries throw (same as the outer wrapper
+          // for custom adapters). Directories — valid paths with no file
+          // payload — are the only legitimate skips below.
+          if (e == null || typeof e !== 'object' || Array.isArray(e)
+            || typeof e.FullPath !== 'string' || !e.FullPath)
+            throw new Error('bad staging listing');
           const full = e.FullPath.replace(/^\/+/, '');
           // Skip entries outside the prefix dir — without this, slicing a
           // foreign path produces a garbage key that promoteStaged() would
@@ -270,9 +278,12 @@ export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { 
     const storageClass = classes[intent.to];
     const body = await staging.get(intent.key);
     if (!(body instanceof Uint8Array)) throw new Error(`bad staged bytes for ${intent.key}`);
+    // Byte counts come from the fetched body, not the input array — a
+    // stale/hand-built files list must not rewrite accounting downstream.
+    // (Dry-run has no fetch, so it echoes the validated input bytes.)
     await cloud.put({ key: intent.key, body, storageClass }, { dryRun: false });
     await staging.remove([intent.key], { dryRun: false });
-    out.push({ ...intent, storageClass, applied: true });
+    out.push({ key: intent.key, bytes: body.length, to: intent.to, storageClass, applied: true });
   }
   return out;
 }

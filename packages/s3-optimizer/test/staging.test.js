@@ -79,6 +79,37 @@ test('minio objects without lastModified read as age 0, not NaN', async () => {
   assert.deepEqual(triageStaged(listed), [{ key: 'odd', bytes: 5, to: 0 }]);
 });
 
+test('corrupt backend listings throw instead of draining partially', async () => {
+  const minioBad = (items) => createStaging({
+    backend: 'minio',
+    client: {
+      putObject: async () => {},
+      getObject: async () => { throw new Error('empty'); },
+      removeObject: async () => {},
+      listObjectsV2: () => Readable.from(items),
+    },
+    bucket: 'pool',
+  });
+  await assert.rejects(() => minioBad([{ size: 5 }]).list(), /bad staging listing/);
+  await assert.rejects(() => minioBad([{ name: '', size: 5 }]).list(), /bad staging listing/);
+  await assert.rejects(() => minioBad([[1]]).list(), /bad staging listing/);
+  // null cannot travel a real object stream, so the adapter never sees it;
+  // the JSON-based seaweed path below covers null entries instead
+
+  const seaweedBad = (entries) => createStaging({
+    backend: 'seaweed',
+    filerBase: 'http://filer:8888',
+    fetchFn: async () => ({
+      ok: true, status: 200,
+      json: async () => ({ Entries: entries, ShouldDisplayLoadMore: false, LastFileName: '' }),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }),
+  });
+  await assert.rejects(() => seaweedBad([null]).list(), /bad staging listing/);
+  await assert.rejects(() => seaweedBad([42]).list(), /bad staging listing/);
+  await assert.rejects(() => seaweedBad([{ FullPath: 123 }]).list(), /bad staging listing/);
+});
+
 test('seaweed backend speaks the filer HTTP API', async () => {
   const calls = [];
   const files = new Map([['cold', { size: 20, mtime: '2026-09-01T00:00:00Z' }]]);
@@ -238,6 +269,29 @@ test('a failed drain resumes from a fresh list(), not the stale array', async ()
     { key: 'b', bytes: 1, to: 0, storageClass: 'STANDARD', applied: true },
   ]);
   assert.equal(staged.size, 0);
+});
+
+test('promoteStaged reports fetched body bytes, not stale input bytes', async () => {
+  const staged = new Map([['big-claim', Buffer.from('tiny')]]);
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async (k) => staged.get(k),
+      remove: async (ks) => { ks.forEach((k) => staged.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [],
+    },
+  });
+  const cloud = { put: async () => {} };
+  // input claims 999 bytes, pool holds 4: the drain uploads 4 and says 4,
+  // so downstream accounting (report()) never sees the stale number
+  assert.deepEqual(
+    await promoteStaged(
+      staging, cloud,
+      [{ key: 'big-claim', bytes: 999, age: 1, staged: true }], {}, { dryRun: false },
+    ),
+    [{ key: 'big-claim', bytes: 4, to: 0, storageClass: 'STANDARD', applied: true }],
+  );
 });
 
 test('staging.list(prefix) filters identically on every backend', async () => {
