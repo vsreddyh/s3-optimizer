@@ -9,12 +9,15 @@ import { validBytes, validKey, validTier } from './index.js';
 // store is EMPTY: omit only stores you know hold nothing — orphans and
 // misplaced copies in an unlisted store are invisible, so when in doubt,
 // list it (even as []). tierMap says which store each tier lives in
-// ({ 0: 'standard', 1: 'archive' }); every listed store must be a tierMap
-// value or poolStore, but unused tiers need no listing. poolStore must
+// ({ 0: 'standard', 1: 'archive' }); tier stores must be unique — two tiers
+// sharing one store would make drift between them invisible, so a
+// duplicate value throws. Every listed store must be a tierMap value or
+// poolStore, but unused tiers need no listing. poolStore must
 // differ from every tier store (pool and cloud are different namespaces).
 // Staged files are expected in poolStore (default 'pool', only required
 // when staged records exist); a staged record carrying tier/currentTier
-// is contradictory and throws.
+// is contradictory and throws, as is a cloud record carrying both tier
+// and currentTier (one claim per record — merged records must pick one).
 // Four drift classes, worst first:
 //   nowhere   — record claims a tier but the key is in NO store (doc with
 //               no object anywhere; the data may be lost, not just moved).
@@ -52,9 +55,14 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     throw new Error('bad stores');
   if (!tierMap || typeof tierMap !== 'object' || Array.isArray(tierMap))
     throw new Error('bad tierMap');
+  // Tier stores must be unique: two tiers sharing one store would make
+  // drift between them invisible (every file expects the same store).
+  const seenStores = new Set();
   for (const [tier, store] of Object.entries(tierMap)) {
     if (!/^(0|[1-9]\d*)$/.test(tier)) throw new Error(`bad tier ${tier}`);
     if (typeof store !== 'string' || !store) throw new Error(`bad store for tier ${tier}`);
+    if (seenStores.has(store)) throw new Error(`duplicate tier store ${store}`);
+    seenStores.add(store);
   }
   if (typeof poolStore !== 'string' || !poolStore) throw new Error('bad poolStore');
   // The pool and the cloud are different namespaces/handles — a poolStore
@@ -91,6 +99,10 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     }
     const expected = tierMap[validTier(r.key, r.tier)];
     if (expected === undefined) throw new Error(`no store for tier ${r.tier}`);
+    // A cloud record carries one claim: tier. A co-present currentTier
+    // means a merged record with two sources of truth — fail instead of
+    // auditing one half and believing a corrupt record matches.
+    if (r.currentTier !== undefined) throw new Error(`conflicting tiers for ${r.key}`);
     // Like poolStore, tier stores are only required when actually claimed —
     // a tier with zero files should not force a dummy empty listing.
     if (!Object.hasOwn(stores, expected)) throw new Error(`unknown store ${expected}`);

@@ -49,6 +49,22 @@ test('extra copies report redundant, orphans aggregate locations', () => {
   );
 });
 
+test('duplicate tierMap values and tier conflicts throw', () => {
+  const stores = { standard: ['a'], archive: [] };
+  assert.throws(
+    () => auditDrift([], stores, { tierMap: { 0: 'standard', 1: 'standard' } }),
+    /duplicate tier store standard/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', tier: 0, currentTier: 1 }], stores, { tierMap }),
+    /conflicting tiers for a/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', tier: 0, currentTier: 0 }], stores, { tierMap }),
+    /conflicting tiers for a/,
+  );
+});
+
 test('unused tiers need no listing, but unknown store names throw', () => {
   // single-store inventory: tier 1 unused, no archive key at all — fine
   assert.deepEqual(
