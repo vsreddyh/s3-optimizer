@@ -193,6 +193,29 @@ export function createS3Provider(config = {}) {
       });
       return { key, storageClass, applied: true };
     },
+    // remove(): batch delete by key. Takes string keys — map selector output
+    // first: remove(expired.map((e) => e.key), { dryRun: false }).
+    // Only an explicit dryRun:false writes, via one DeleteObjects call.
+    // Empty list is a no-op returning [] without calling the client, so
+    // select-then-remove pipelines need no special-casing when nothing
+    // expired. Throws before any write on bad/duplicate keys.
+    async remove(keys, { dryRun = true } = {}) {
+      if (typeof client.deleteObjects !== 'function') throw new Error('client cannot remove');
+      if (!Array.isArray(keys)) throw new Error('bad keys');
+      const seen = new Set();
+      for (const k of keys) {
+        if (typeof k !== 'string' || !k) throw new Error('bad key');
+        if (seen.has(k)) throw new Error(`duplicate key ${k}`);
+        seen.add(k);
+      }
+      if (keys.length < 1) return [];
+      if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
+      await client.deleteObjects({
+        Bucket: bucket,
+        Delete: { Objects: keys.map((Key) => ({ Key })) },
+      });
+      return keys.map((key) => ({ key, applied: true }));
+    },
     // moves: [{ key, bytes, from, to }] from plan().
     // Only an explicit dryRun:false applies writes — any other value
     // (missing, null, 0, "") stays dry, so mis-wired options can't write.
