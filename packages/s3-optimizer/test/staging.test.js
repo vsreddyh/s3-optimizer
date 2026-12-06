@@ -1,0 +1,186 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import { createStaging, triageStaged, promoteStaged, STAGING_BACKENDS } from '../src/staging.js';
+
+test('staging backends are minio, seaweed, custom', () => {
+  assert.ok(STAGING_BACKENDS.has('minio') && STAGING_BACKENDS.has('seaweed') && STAGING_BACKENDS.has('custom'));
+});
+
+test('triageStaged routes pooled files by tier decision', () => {
+  const files = [
+    { key: 'hot', bytes: 10, age: 1, staged: true },
+    { key: 'cold', bytes: 20, age: 90, staged: true },
+  ];
+  assert.deepEqual(triageStaged(files), [
+    { key: 'hot', bytes: 10, to: 0 },
+    { key: 'cold', bytes: 20, to: 1 },
+  ]);
+  assert.deepEqual(triageStaged([]), []);
+  // custom signals work — velocity decides, not age
+  const v = { key: 'v', bytes: 5, views: 9999, staged: true };
+  assert.deepEqual(
+    triageStaged([v], { tiers: 2, tieringFunction: (f) => (f.views > 1000 ? 0 : 1) }),
+    [{ key: 'v', bytes: 5, to: 0 }],
+  );
+  assert.throws(() => triageStaged('nope'), /bad files/);
+  assert.throws(() => triageStaged([null]), /bad file entry/);
+  assert.throws(() => triageStaged([{ key: 'a', bytes: 1 }]), /not staged/);
+  assert.throws(() => triageStaged([{ key: 'a', bytes: 1, staged: true, currentTier: 0 }]), /has currentTier/);
+  assert.throws(() => triageStaged([
+    { key: 'a', bytes: 1, staged: true }, { key: 'a', bytes: 1, staged: true },
+  ]), /duplicate file/);
+});
+
+test('minio backend maps to the minio-js client', async () => {
+  const calls = [];
+  const store = new Map([['old', { bytes: Buffer.from('data'), mtime: new Date(Date.now() - 90 * 86400000) }]]);
+  const client = {
+    putObject: async (b, k, body) => { calls.push(['put', b, k]); store.set(k, { bytes: Buffer.from(body), mtime: new Date() }); },
+    getObject: async (b, k) => {
+      calls.push(['get', b, k]);
+      if (!store.has(k)) throw new Error('NoSuchKey');
+      return Readable.from([store.get(k).bytes]);
+    },
+    removeObject: async (b, k) => { calls.push(['remove', b, k]); store.delete(k); },
+    listObjectsV2: (b, prefix) => {
+      calls.push(['list', b, prefix]);
+      return Readable.from([...store.entries()].map(([name, v]) => ({ name, size: v.bytes.length, lastModified: v.mtime })));
+    },
+  };
+  const staging = createStaging({ client, bucket: 'pool' });
+  assert.equal(staging.backend, 'minio');
+  await staging.put({ key: 'new', body: Buffer.from('hi') });
+  assert.deepEqual(await staging.get('new'), Buffer.from('hi'));
+  const entries = await staging.list();
+  assert.equal(entries.length, 2);
+  assert.ok(entries.find((e) => e.key === 'old' && e.age > 80));
+  assert.deepEqual(await staging.remove(['new'], { dryRun: false }), [{ key: 'new', applied: true }]);
+  assert.deepEqual(await staging.remove(['x']), [{ key: 'x', applied: false }]);
+  assert.ok(!store.has('new'));
+  await assert.rejects(() => staging.put({ key: '', body: Buffer.from('x') }), /bad key/);
+  await assert.rejects(() => staging.get('missing'), /NoSuchKey/);
+  assert.throws(() => createStaging({ backend: 'minio', client: {}, bucket: 'pool' }), /cannot stage/);
+});
+
+test('seaweed backend speaks the filer HTTP API', async () => {
+  const calls = [];
+  const files = new Map([['cold', { size: 20, mtime: '2026-09-01T00:00:00Z' }]]);
+  const fetchFn = async (url, opts = {}) => {
+    calls.push([opts.method ?? 'GET', url]);
+    const u = new URL(url);
+    if ((opts.method ?? 'GET') === 'PUT') {
+      files.set(u.pathname.slice(1), { size: opts.body.length, mtime: new Date().toISOString() });
+      return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+    if (opts.method === 'DELETE') {
+      if (!files.has(u.pathname.slice(1))) return { ok: false, status: 404 };
+      files.delete(u.pathname.slice(1));
+      return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+    if (u.pathname === '/' && u.searchParams.get('limit')) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          Entries: [...files.entries()].map(([name, f]) => ({
+            FullPath: `/${name}`, Mtime: f.mtime, chunks: [{ size: f.size }],
+          })),
+          ShouldDisplayLoadMore: false, LastFileName: '',
+        }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    }
+    const f = files.get(u.pathname.slice(1));
+    if (!f) return { ok: false, status: 404 };
+    return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => new Uint8Array(f.size).buffer };
+  };
+  const staging = createStaging({ backend: 'seaweed', filerBase: 'http://filer:8888', fetchFn });
+  assert.equal(staging.backend, 'seaweed');
+  const listed = await staging.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].key, 'cold');
+  assert.equal(listed[0].bytes, 20);
+  assert.ok(listed[0].age > 30);
+  assert.equal((await staging.get('cold')).length, 20);
+  await staging.put({ key: 'hot', body: Buffer.from('hello') });
+  assert.ok(calls.some(([m, u]) => m === 'PUT' && u === 'http://filer:8888/hot'));
+  await staging.remove(['hot'], { dryRun: false });
+  assert.ok(!files.has('hot'));
+  await assert.rejects(() => staging.get('missing'), /failed: 404/);
+  assert.throws(() => createStaging({ backend: 'seaweed' }), /bad filerBase/);
+});
+
+test('custom backend accepts any adapter with the four functions', async () => {
+  const mem = new Map();
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => { mem.set(k, b); return { key: k, bytes: b.length }; },
+      get: async (k) => mem.get(k),
+      remove: async (ks) => { ks.forEach((k) => mem.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [...mem.entries()].map(([key, b]) => ({ key, bytes: b.length, age: 0 })),
+    },
+  });
+  await staging.put({ key: 'a', body: Buffer.from('x') });
+  assert.equal((await staging.list()).length, 1);
+  assert.throws(() => createStaging({ backend: 'custom', adapter: { put() {} } }), /cannot get/);
+  assert.throws(() => createStaging({ backend: 'nope' }), /bad staging backend/);
+});
+
+test('promoteStaged drains the pool put-then-delete', async () => {
+  const staged = new Map([
+    ['hot', Buffer.from('H'.repeat(10))],
+    ['cold', Buffer.from('C'.repeat(20))],
+  ]);
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => { staged.set(k, Buffer.from(b)); return { key: k, bytes: b.length }; },
+      get: async (k) => staged.get(k),
+      remove: async (ks) => { ks.forEach((k) => staged.delete(k)); return ks.map((key) => ({ key, applied: true })); },
+      list: async () => [],
+    },
+  });
+  const puts = [];
+  const cloud = { put: async ({ key, body, storageClass }) => { puts.push({ key, storageClass, n: body.length }); } };
+  const files = [
+    { key: 'hot', bytes: 10, age: 1, staged: true },
+    { key: 'cold', bytes: 20, age: 90, staged: true },
+  ];
+  // dry run touches nothing
+  assert.deepEqual(await promoteStaged(staging, cloud, files), [
+    { key: 'hot', bytes: 10, to: 0, storageClass: 'STANDARD', applied: false },
+    { key: 'cold', bytes: 20, to: 1, storageClass: 'GLACIER_IR', applied: false },
+  ]);
+  assert.equal(puts.length, 0);
+  assert.equal(staged.size, 2);
+  const live = await promoteStaged(staging, cloud, files, {}, { dryRun: false });
+  assert.deepEqual(live, [
+    { key: 'hot', bytes: 10, to: 0, storageClass: 'STANDARD', applied: true },
+    { key: 'cold', bytes: 20, to: 1, storageClass: 'GLACIER_IR', applied: true },
+  ]);
+  assert.deepEqual(puts, [
+    { key: 'hot', storageClass: 'STANDARD', n: 10 },
+    { key: 'cold', storageClass: 'GLACIER_IR', n: 20 },
+  ]);
+  assert.equal(staged.size, 0); // pool copies deleted only after successful puts
+  // a failed put keeps the staged copy — no data loss
+  staged.set('hot', Buffer.from('H'.repeat(10)));
+  const badCloud = { put: async () => { throw new Error('boom'); } };
+  await assert.rejects(
+    () => promoteStaged(staging, badCloud, [{ key: 'hot', bytes: 10, age: 1, staged: true }], {}, { dryRun: false }),
+    /boom/,
+  );
+  assert.ok(staged.has('hot'));
+  await assert.rejects(() => promoteStaged({}, cloud, files, {}, { dryRun: false }), /bad staging handle/);
+  await assert.rejects(() => promoteStaged(staging, {}, files, {}, { dryRun: false }), /cannot put/);
+  // pool drained above, so re-stage cold: tier 2 has no class in the default map.
+  // The class check runs before any I/O, so nothing is uploaded half-way.
+  staged.set('cold', Buffer.from('C'.repeat(20)));
+  const putsBefore = puts.length;
+  await assert.rejects(
+    () => promoteStaged(staging, cloud, files, { tiers: 3, tieringFunction: () => 2 }, { dryRun: false }),
+    /no class for tier/,
+  );
+  assert.equal(puts.length, putsBefore);
+});

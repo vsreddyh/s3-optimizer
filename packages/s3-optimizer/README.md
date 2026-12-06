@@ -19,3 +19,10 @@ Fast lane — hot files skip the nightly wait:
 - `checkPromotion(file, config)` replays the same tier decision for one file after a view/like event. Returns a move only when the file wants a *faster* tier; otherwise null. Only pass a non-null move on:
   `const move = checkPromotion(file, config); if (move) await provider.transition([move], { dryRun: false });`
 - Demotions stay with the nightly `plan()` pass — the lane only promotes, so burst traffic converges instead of flapping.
+
+Staging pool — optional 5th input. Uploads land in cheap local storage and a
+cron pass drains them to the cloud (hot straight to Standard, cold directly
+to their cold tier — no write-then-transition step):
+- `createStaging({ client, bucket })` — MinIO (default). `{ backend: 'seaweed', filerBase }` for SeaweedFS filer, or `{ backend: 'custom', adapter: { put, get, remove, list } }` for anything else. Clients are injected; tests run offline.
+- `triageStaged(files, config)` — pure: staged files (`staged: true`, no `currentTier`) to upload intents `[{ key, bytes, to }]` using the same `pickTier`.
+- `promoteStaged(staging, cloud, files, config, { dryRun: false })` — reads bytes from the pool, puts to the cloud under the intent's tier class, deletes the pool copy only after the put succeeds. Dry-run by default.

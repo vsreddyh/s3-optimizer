@@ -1,0 +1,244 @@
+import { pickTier, validBytes, validKey } from './index.js';
+import { normalizeTierClasses } from './providers/s3.js';
+
+// Staging pool — the optional 5th input. Uploads land in cheap local storage
+// (MinIO, SeaweedFS, or a custom backend) and a cron pass drains them to the
+// cloud: hot files go straight to Standard, cold files skip Standard and go
+// directly to their cold tier (one write instead of write-then-transition).
+// Pool files are NOT S3 objects in our model — plan()/transition() assume a
+// bucket-resident object to copy, so staged files go through triageStaged()
+// (upload intents) and never through plan().
+//
+// Backend selection mirrors tiers (default minio, preset seaweed, custom):
+//   createStaging({ client, bucket })                          -> minio (default)
+//   createStaging({ backend: 'seaweed', filerBase, prefix })    -> seaweed filer
+//   createStaging({ backend: 'custom', adapter: { put, get, remove, list } })
+// Clients are injected so tests run offline. A real MinIO client is wrapped:
+//   { client: new Minio.Client({ endPoint, accessKey, secretKey }), bucket }.
+// SeaweedFS uses its filer HTTP API (PUT/GET/DELETE /path, JSON listing with
+// lastFileName pagination) via global fetch, or an injected fetchFn.
+export const STAGING_BACKENDS = new Set(['minio', 'seaweed', 'custom']);
+
+function validClient(client, backend) {
+  if (!client || typeof client !== 'object' || Array.isArray(client))
+    throw new Error(`bad staging client for ${backend}`);
+  return client;
+}
+
+async function streamToBytes(stream) {
+  const chunks = [];
+  for await (const c of stream) chunks.push(c);
+  return Buffer.concat(chunks.map((c) => (typeof c === 'string' ? Buffer.from(c) : c)));
+}
+
+function collectStream(stream) {
+  return new Promise((resolve, reject) => {
+    const items = [];
+    stream.on('data', (d) => items.push(d));
+    stream.on('end', () => resolve(items));
+    stream.on('error', reject);
+  });
+}
+
+function minioAdapter(client, bucket) {
+  if (typeof bucket !== 'string' || !bucket) throw new Error('bad staging bucket');
+  if (typeof client.putObject !== 'function'
+    || typeof client.getObject !== 'function'
+    || typeof client.removeObject !== 'function'
+    || typeof client.listObjectsV2 !== 'function')
+    throw new Error('minio client cannot stage');
+  return {
+    async put(key, body) {
+      await client.putObject(bucket, key, body);
+      return { key, bytes: body.length };
+    },
+    async get(key) {
+      return streamToBytes(await client.getObject(bucket, key));
+    },
+    // Per-key deletes (minio-js has no atomic batch remove) — non-atomic.
+    async remove(keys) {
+      for (const key of keys) await client.removeObject(bucket, key);
+      return keys.map((key) => ({ key, applied: true }));
+    },
+    async list(prefix = '') {
+      const items = await collectStream(client.listObjectsV2(bucket, prefix, true));
+      return items
+        .filter((o) => o && typeof o.name === 'string' && o.name)
+        .map((o) => ({
+          key: o.name,
+          bytes: o.size ?? 0,
+          age: Math.max(0, (Date.now() - new Date(o.lastModified).getTime()) / 86400000),
+        }));
+    },
+  };
+}
+
+function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
+  if (typeof filerBase !== 'string' || !/^https?:\/\//.test(filerBase))
+    throw new Error('bad filerBase');
+  if (typeof prefix !== 'string') throw new Error('bad staging prefix');
+  const fetchImpl = fetchFn ?? globalThis.fetch;
+  if (typeof fetchImpl !== 'function') throw new Error('no fetch for seaweed staging');
+  const base = filerBase.replace(/\/+$/, '');
+  const dir = prefix.replace(/^\/+|\/+$/g, '');
+  const url = (key) => `${base}/${dir ? `${dir}/` : ''}${key.split('/').map(encodeURIComponent).join('/')}`;
+  const fail = async (res, what) => {
+    throw new Error(`seaweed ${what} failed: ${res.status}`);
+  };
+  return {
+    async put(key, body) {
+      const res = await fetchImpl(url(key), { method: 'PUT', body });
+      if (!res.ok) await fail(res, 'put');
+      return { key, bytes: body.length };
+    },
+    async get(key) {
+      const res = await fetchImpl(url(key));
+      if (!res.ok) await fail(res, 'get');
+      return Buffer.from(await res.arrayBuffer());
+    },
+    // One DELETE per key — non-atomic like the minio path.
+    async remove(keys) {
+      for (const key of keys) {
+        const res = await fetchImpl(url(key), { method: 'DELETE' });
+        if (!res.ok) await fail(res, 'remove');
+      }
+      return keys.map((key) => ({ key, applied: true }));
+    },
+    async list() {
+      // Filer JSON listing paginates via lastFileName; entries with chunks
+      // are files (chunkless entries are directories and skipped).
+      const out = [];
+      let lastFileName = '';
+      for (let page = 0; page < 1000; page++) {
+        const q = `?limit=1000${lastFileName ? `&lastFileName=${encodeURIComponent(lastFileName)}` : ''}`;
+        const res = await fetchImpl(`${base}/${dir ? `${dir}/` : ''}${q}`, {
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) await fail(res, 'list');
+        const data = await res.json();
+        const entries = data?.Entries;
+        if (!Array.isArray(entries)) throw new Error('bad seaweed listing');
+        for (const e of entries) {
+          if (e == null || typeof e !== 'object' || typeof e.FullPath !== 'string') continue;
+          const full = e.FullPath.replace(/^\/+/, '');
+          const rel = dir ? full.slice(dir.length + 1) : full;
+          if (!rel) continue;
+          const bytes = typeof e.FileSize === 'number' ? e.FileSize
+            : Array.isArray(e.chunks) ? e.chunks.reduce((s, c) => s + (c?.size ?? 0), 0)
+            : null;
+          if (bytes == null) continue; // directory entry
+          const mtime = Date.parse(e.Mtime);
+          out.push({
+            key: rel,
+            bytes,
+            age: Number.isNaN(mtime) ? 0 : Math.max(0, (Date.now() - mtime) / 86400000),
+          });
+        }
+        if (!data.ShouldDisplayLoadMore || !data.LastFileName || data.LastFileName === lastFileName) break;
+        lastFileName = data.LastFileName;
+      }
+      return out;
+    },
+  };
+}
+
+export function createStaging({ backend = 'minio', client, bucket, filerBase, prefix, fetchFn, adapter } = {}) {
+  if (!STAGING_BACKENDS.has(backend)) throw new Error(`bad staging backend ${backend}`);
+  let inner;
+  if (backend === 'custom') {
+    if (!adapter || typeof adapter !== 'object') throw new Error('custom staging needs adapter');
+    for (const fn of ['put', 'get', 'remove', 'list']) {
+      if (typeof adapter[fn] !== 'function') throw new Error(`custom staging adapter cannot ${fn}`);
+    }
+    inner = adapter;
+  } else if (backend === 'minio') {
+    inner = minioAdapter(validClient(client, backend), bucket);
+  } else {
+    inner = seaweedAdapter(filerBase, { prefix, fetchFn });
+  }
+  return {
+    backend,
+    async put({ key, body } = {}) {
+      validKey(key);
+      if (!(body instanceof Uint8Array)) throw new Error('bad body');
+      return inner.put(key, body);
+    },
+    async get(key) {
+      validKey(key);
+      return inner.get(key);
+    },
+    // Only an explicit dryRun:false deletes. Minio/seaweed deletes run
+    // per-key and are non-atomic; custom adapters follow their own path.
+    async remove(keys, { dryRun = true } = {}) {
+      if (!Array.isArray(keys)) throw new Error('bad keys');
+      const seen = new Set();
+      for (const k of keys) {
+        validKey(k);
+        if (seen.has(k)) throw new Error(`duplicate key ${k}`);
+        seen.add(k);
+      }
+      if (keys.length < 1) return [];
+      if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
+      return inner.remove(keys);
+    },
+    async list() {
+      const entries = await inner.list();
+      if (!Array.isArray(entries)) throw new Error('bad staging listing');
+      return entries;
+    },
+  };
+}
+
+// triageStaged(): pure — which cloud tier each pooled file deserves.
+// Input is pool inventory: staged files carry `staged: true` and NO
+// currentTier (missing currentTier on a resident file means tier 0 —
+// confusing the two would re-upload bucket objects, so non-staged files
+// and staged files WITH a currentTier both throw).
+// Output is upload intents [{ key, bytes, to }] for cloud put(), reusing
+// the same pickTier() decision as everything else — cold files land
+// directly in their cold tier without ever touching Standard.
+export function triageStaged(files, config = {}) {
+  if (!Array.isArray(files)) throw new Error('bad files');
+  const seen = new Set();
+  return files.map((f) => {
+    if (f == null || typeof f !== 'object' || Array.isArray(f)) throw new Error('bad file entry');
+    validKey(f.key);
+    if (seen.has(f.key)) throw new Error(`duplicate file for ${f.key}`);
+    seen.add(f.key);
+    if (f.staged !== true) throw new Error(`not staged: ${f.key}`);
+    if (f.currentTier !== undefined) throw new Error(`staged file has currentTier: ${f.key}`);
+    return { key: f.key, bytes: validBytes(f.key, f.bytes), to: pickTier(f, config) };
+  });
+}
+
+// promoteStaged(): drains pool intents to the cloud. For each intent it
+// reads the bytes from staging, puts them to the cloud under the intent's
+// tier class, and deletes the staged copy ONLY after the put succeeds —
+// that order is the whole point: put-then-delete can orphan a cloud copy
+// on crash, but delete-then-put would lose data.
+// Only an explicit dryRun:false performs any I/O; otherwise returns the
+// intents with applied:false. Cloud must implement put() (the S3 provider
+// does; Azure has no put path and throws here).
+export async function promoteStaged(staging, cloud, files, config = {}, { dryRun = true, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
+  if (!staging || typeof staging.get !== 'function' || typeof staging.remove !== 'function')
+    throw new Error('bad staging handle');
+  if (!cloud || typeof cloud.put !== 'function') throw new Error('cloud cannot put');
+  const classes = normalizeTierClasses(tierClasses);
+  const intents = triageStaged(files, config);
+  for (const intent of intents) {
+    if (!Object.hasOwn(classes, intent.to)) throw new Error(`no class for tier ${intent.to}`);
+  }
+  if (dryRun !== false) {
+    return intents.map((i) => ({ ...i, storageClass: classes[i.to], applied: false }));
+  }
+  const out = [];
+  for (const intent of intents) {
+    const storageClass = classes[intent.to];
+    const body = await staging.get(intent.key);
+    if (!(body instanceof Uint8Array)) throw new Error(`bad staged bytes for ${intent.key}`);
+    await cloud.put({ key: intent.key, body, storageClass }, { dryRun: false });
+    await staging.remove([intent.key], { dryRun: false });
+    out.push({ ...intent, storageClass, applied: true });
+  }
+  return out;
+}
