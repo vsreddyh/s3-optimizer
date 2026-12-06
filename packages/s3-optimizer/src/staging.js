@@ -123,7 +123,10 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
       // are files (chunkless entries are directories and skipped).
       const out = [];
       let lastFileName = '';
-      for (let page = 0; page < 1000; page++) {
+      // Page cap is a runaway guard, not a result limit: if the filer still
+      // claims more after 1000 pages (1M entries), throw instead of
+      // returning a prefix that looks like a complete inventory.
+      for (let page = 0; ; page++) {
         const q = `?limit=1000${lastFileName ? `&lastFileName=${encodeURIComponent(lastFileName)}` : ''}`;
         const res = await fetchImpl(`${base}/${dir ? `${dir}/` : ''}${q}`, {
           headers: { Accept: 'application/json' },
@@ -168,6 +171,7 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
           });
         }
         if (!data.ShouldDisplayLoadMore || !data.LastFileName || data.LastFileName === lastFileName) break;
+        if (page >= 999) throw new Error('seaweed listing too large (1000 pages)');
         lastFileName = data.LastFileName;
       }
       return out;
@@ -214,7 +218,22 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
       }
       if (keys.length < 1) return [];
       if (dryRun !== false) return keys.map((key) => ({ key, applied: false }));
-      return inner.remove(keys);
+      // Validate the receipt like promoteStaged() does: the adapter must
+      // report every requested key with a boolean applied — a wrong-key or
+      // misshapen success would masquerade as a completed delete. An honest
+      // applied:false passes through (caller decides, as with S3 remove).
+      const res = await inner.remove(keys);
+      if (!Array.isArray(res) || res.length !== keys.length) throw new Error('bad staging remove result');
+      const wanted = new Set(keys);
+      const got = new Set();
+      for (const r of res) {
+        if (r == null || typeof r !== 'object' || Array.isArray(r)
+          || typeof r.key !== 'string' || !wanted.has(r.key) || typeof r.applied !== 'boolean')
+          throw new Error('bad staging remove result');
+        got.add(r.key);
+      }
+      if (got.size !== keys.length) throw new Error('bad staging remove result');
+      return res;
     },
     async list(prefix = '') {
       // Key-prefix filter, applied here so all backends behave identically:

@@ -264,6 +264,50 @@ test('staging.list() throws on malformed keys instead of skipping them', async (
   await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 0, staged: 'yes' }]).list(), /bad staging listing/);
 });
 
+test('direct remove() validates the receipt like promoteStaged() does', async () => {
+  const staging = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map(() => ({ key: 'WRONG', applied: true })),
+      list: async () => [],
+    },
+  });
+  await assert.rejects(() => staging.remove(['a'], { dryRun: false }), /bad staging remove result/);
+  const honest = createStaging({
+    backend: 'custom',
+    adapter: {
+      put: async (k, b) => ({ key: k, bytes: b.length }),
+      get: async () => Buffer.from('x'),
+      remove: async (ks) => ks.map((key) => ({ key, applied: false })),
+      list: async () => [],
+    },
+  });
+  // honest applied:false passes through with the right key (caller decides)
+  assert.deepEqual(await honest.remove(['a'], { dryRun: false }), [{ key: 'a', applied: false }]);
+});
+
+test('seaweed list() throws instead of truncating past 1000 pages', async () => {
+  let n = 0;
+  const staging = createStaging({
+    backend: 'seaweed',
+    filerBase: 'http://filer:8888',
+    fetchFn: async () => {
+      n += 1;
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          Entries: [{ FullPath: `/f${n}`, Mtime: '2026-09-01T00:00:00Z', chunks: [{ size: 1 }] }],
+          ShouldDisplayLoadMore: true, LastFileName: `f${n}`,
+        }),
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    },
+  });
+  await assert.rejects(() => staging.list(), /too large/);
+});
+
 test('scoped list() skips out-of-scope corruption instead of failing on it', async () => {
   const staging = createStaging({
     backend: 'custom',
