@@ -70,13 +70,16 @@ function minioAdapter(client, bucket) {
       return items.map((o) => {
         if (o == null || typeof o !== 'object' || Array.isArray(o)) throw new Error('bad staging listing');
         if (typeof o.name !== 'string' || !o.name) throw new Error('bad staging listing');
+        // A missing/corrupt size is backend corruption, not a 0-byte file:
+        // defaulting to 0 would mask a partial listing as an empty object.
+        if (!Number.isInteger(o.size) || o.size < 0) throw new Error('bad staging listing');
         // lastModified can be missing on odd objects — read as age 0
         // (newborn) instead of emitting NaN, which would throw in
         // triageStaged and block the whole cron drain.
         const t = new Date(o.lastModified).getTime();
         return {
           key: o.name,
-          bytes: o.size ?? 0,
+          bytes: o.size,
           age: Number.isNaN(t) ? 0 : Math.max(0, (Date.now() - t) / 86400000),
         };
       });
@@ -150,7 +153,11 @@ function seaweedAdapter(filerBase, { prefix = '', fetchFn = null } = {}) {
             && (typeof e.FileSize !== 'number' || !Number.isInteger(e.FileSize) || e.FileSize < 0))
             throw new Error('bad staging listing');
           const bytes = typeof e.FileSize === 'number' ? e.FileSize
-            : Array.isArray(e.chunks) ? e.chunks.reduce((s, c) => s + (c?.size ?? 0), 0)
+            : Array.isArray(e.chunks) ? e.chunks.reduce((s, c) => {
+              if (c == null || typeof c !== 'object' || !Number.isInteger(c.size) || c.size < 0)
+                throw new Error('bad staging listing');
+              return s + c.size;
+            }, 0)
             : null;
           if (bytes == null) continue; // directory entry
           const mtime = Date.parse(e.Mtime);
@@ -221,11 +228,15 @@ export function createStaging({ backend = 'minio', client, bucket, filerBase, pr
         if (e == null || typeof e !== 'object' || Array.isArray(e))
           throw new Error('bad staging listing');
         // Malformed keys/sizes throw (fail loudly, like the rest of the
-        // validation); only genuine prefix misses are skipped. Sizes are
-        // checked here so a corrupt size fails at list() time instead of
-        // surfacing later in triageStaged().
+        // validation); only genuine prefix misses are skipped. Sizes AND
+        // ages are checked here so corruption fails at list() time instead
+        // of surfacing a step later in triageStaged(). Age mirrors triage's
+        // own rule (missing/null reads as 0, otherwise finite and >= 0).
         if (typeof e.key !== 'string' || !e.key) throw new Error('bad staging listing');
         if (!Number.isInteger(e.bytes) || e.bytes < 0) throw new Error('bad staging listing');
+        const listAge = e.age ?? 0;
+        if (typeof listAge !== 'number' || !Number.isFinite(listAge) || listAge < 0)
+          throw new Error('bad staging listing');
         if (!e.key.startsWith(prefix)) continue;
         out.push({ ...e, staged: true });
       }
@@ -268,20 +279,22 @@ export function triageStaged(files, config = {}) {
 // fails on the already-drained keys, so re-list() before retrying and drain
 // the fresh inventory instead of reusing a stale one.
 // tierClasses maps tier ids to cloud storage classes and defaults to
-// { 0: 'STANDARD', 1: 'GLACIER_IR' } — configs with 3+ tiers MUST pass an
-// explicit mapping (same shape as the S3 provider's), otherwise the class
-// lookup throws before any I/O.
+// { 0: 'STANDARD', 1: 'GLACIER_IR' } — configs with 3+ tiers MUST supply a
+// mapping or the lookup throws before any I/O. It is read from the options
+// object, with config.tierClasses as fallback (the S3-provider position),
+// so operators who put it alongside tiers/thresholds still drain fine;
+// an explicit options mapping wins when both are present.
 // Only an explicit dryRun:false performs any I/O; otherwise returns the
 // intents with applied:false. Dry-run echoes the input's validated bytes
 // without reading the pool — only live results carry fetched byte counts,
 // so never pipe dry-run output into report()/accounting.
 // Cloud must implement put() (the S3 provider does; Azure has no put path
 // and throws here).
-export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { dryRun = true, tierClasses = { 0: 'STANDARD', 1: 'GLACIER_IR' } } = {}) {
+export async function promoteStaged(staging, cloud, stagedFiles, config = {}, { dryRun = true, tierClasses } = {}) {
   if (!staging || typeof staging.get !== 'function' || typeof staging.remove !== 'function')
     throw new Error('bad staging handle');
   if (!cloud || typeof cloud.put !== 'function') throw new Error('cloud cannot put');
-  const classes = normalizeTierClasses(tierClasses);
+  const classes = normalizeTierClasses(tierClasses ?? config.tierClasses ?? { 0: 'STANDARD', 1: 'GLACIER_IR' });
   const intents = triageStaged(stagedFiles, config);
   for (const intent of intents) {
     if (!Object.hasOwn(classes, intent.to)) throw new Error(`no class for tier ${intent.to}`);

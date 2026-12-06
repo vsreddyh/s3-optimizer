@@ -93,6 +93,8 @@ test('corrupt backend listings throw instead of draining partially', async () =>
   await assert.rejects(() => minioBad([{ size: 5 }]).list(), /bad staging listing/);
   await assert.rejects(() => minioBad([{ name: '', size: 5 }]).list(), /bad staging listing/);
   await assert.rejects(() => minioBad([[1]]).list(), /bad staging listing/);
+  await assert.rejects(() => minioBad([{ name: 'a' }]).list(), /bad staging listing/);
+  await assert.rejects(() => minioBad([{ name: 'a', size: -1 }]).list(), /bad staging listing/);
   // null cannot travel a real object stream, so the adapter never sees it;
   // the JSON-based seaweed path below covers null entries instead
 
@@ -111,6 +113,8 @@ test('corrupt backend listings throw instead of draining partially', async () =>
   // corrupt size is backend corruption, not a directory — throws instead of
   // vanishing into the dir skip and masquerading as a completed drain
   await assert.rejects(() => seaweedBad([{ FullPath: '/a', FileSize: 'huge' }]).list(), /bad staging listing/);
+  await assert.rejects(() => seaweedBad([{ FullPath: '/a', chunks: [{ size: 'x' }] }]).list(), /bad staging listing/);
+  await assert.rejects(() => seaweedBad([{ FullPath: '/a', chunks: [null] }]).list(), /bad staging listing/);
 });
 
 test('seaweed backend speaks the filer HTTP API', async () => {
@@ -242,6 +246,14 @@ test('staging.list() throws on malformed keys instead of skipping them', async (
   await assert.rejects(() => bad([null]).list(), /bad staging listing/);
   await assert.rejects(() => bad([{ key: 'a', bytes: 'huge' }]).list(), /bad staging listing/);
   await assert.rejects(() => bad([{ key: 'a', bytes: -1 }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: 'huge' }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: NaN }]).list(), /bad staging listing/);
+  await assert.rejects(() => bad([{ key: 'a', bytes: 5, age: -1 }]).list(), /bad staging listing/);
+  // null age reads as 0 downstream, so list() lets it through and triage
+  // still composes
+  assert.deepEqual(triageStaged(await bad([{ key: 'a', bytes: 5, age: null }]).list()), [
+    { key: 'a', bytes: 5, to: 0 },
+  ]);
 });
 
 test('a failed drain resumes from a fresh list(), not the stale array', async () => {
@@ -325,6 +337,15 @@ test('promoteStaged takes explicit tierClasses for 3+ tiers', async () => {
     [{ key: 'mid', bytes: 3, to: 2, storageClass: 'GLACIER_IR', applied: true }],
   );
   assert.deepEqual(puts, [{ key: 'mid', storageClass: 'GLACIER_IR' }]);
+  // the S3-provider position (inside config, next to tiers) works too
+  staged.set('mid', Buffer.from('mid'));
+  assert.deepEqual(
+    await promoteStaged(staging, cloud,
+      [{ key: 'mid', bytes: 3, age: 1, staged: true }],
+      { tiers: 3, tieringFunction: () => 2, tierClasses },
+      { dryRun: false }),
+    [{ key: 'mid', bytes: 3, to: 2, storageClass: 'GLACIER_IR', applied: true }],
+  );
 });
 
 test('staging.list(prefix) filters identically on every backend', async () => {
