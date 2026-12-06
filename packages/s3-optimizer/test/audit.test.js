@@ -110,6 +110,20 @@ test('duplicate tierMap values and tier conflicts throw', () => {
 });
 
 test('staged records carrying a tier claim throw', () => {
+  const stores = { standard: [], archive: [], pool: ['a'] };
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, tier: 999 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, tier: 1 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+  assert.throws(
+    () => auditDrift([{ key: 'a', staged: true, currentTier: 0 }], stores, { tierMap }),
+    /staged file has tier claim/,
+  );
+});
 
 test('unused tiers need no listing, but unknown store names throw', () => {
   // single-store inventory: tier 1 unused, no archive key at all — fine
@@ -142,20 +156,6 @@ test('staged is a strict flag — truthy non-true fails like everywhere else', (
   assert.deepEqual(auditDrift([{ key: 'a', staged: true }], stores, { tierMap }).counts,
     { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 });
 });
-  const stores = { standard: [], archive: [], pool: ['a'] };
-  assert.throws(
-    () => auditDrift([{ key: 'a', staged: true, tier: 999 }], stores, { tierMap }),
-    /staged file has tier claim/,
-  );
-  assert.throws(
-    () => auditDrift([{ key: 'a', staged: true, tier: 1 }], stores, { tierMap }),
-    /staged file has tier claim/,
-  );
-  assert.throws(
-    () => auditDrift([{ key: 'a', staged: true, currentTier: 0 }], stores, { tierMap }),
-    /staged file has tier claim/,
-  );
-});
 
 test('stores take key strings — object listings must be mapped first', () => {
   const listObjs = [{ key: 'a', bytes: 5, age: 1, staged: true }];
@@ -171,10 +171,30 @@ test('stores take key strings — object listings must be mapped first', () => {
   });
 });
 
-test('poolStore colliding with a tier store throws', () => {
+test('poolStore collision is lazy like existence', () => {
+  // a lone store literally named 'pool' with zero staged files audits as
+  // an ordinary tier store — the namespace split only matters in use
+  assert.deepEqual(
+    auditDrift([{ key: 'a', tier: 0 }], { pool: ['a'] }, { tierMap: { 0: 'pool' } }),
+    { drifts: [], counts: { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 } },
+  );
+  // ...but a staged file under a colliding poolStore still fails fast
   assert.throws(
-    () => auditDrift([], { standard: [] }, { tierMap: { 0: 'standard' }, poolStore: 'standard' }),
-    /poolStore collides with tier store standard/,
+    () => auditDrift(
+      [{ key: 'a', tier: 0 }, { key: 's', staged: true }],
+      { pool: ['a', 's'] }, { tierMap: { 0: 'pool' } },
+    ),
+    /poolStore collides with tier store pool/,
+  );
+});
+
+test('colliding poolStore is fine until staged records need it', () => {
+  // ...but a staged file under a colliding poolStore still fails fast
+  // (covered in the laziness test above); without staged records the
+  // colliding name audits as an ordinary tier store
+  assert.deepEqual(
+    auditDrift([], { standard: [] }, { tierMap: { 0: 'standard' }, poolStore: 'standard' }).counts,
+    { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 },
   );
 });
 

@@ -18,11 +18,12 @@ import { validBytes, validKey, validTier } from './index.js';
 // poolStore, but unused tiers need no listing. poolStore must
 // differ from every tier store (pool and cloud are different namespaces).
 // Staged files are expected in poolStore (default 'pool', only required
-// when staged records exist); staged is a strict flag (exactly true or
-// absent — truthy 1/'yes' fails like everywhere else), and a staged record
-// carrying tier/currentTier is contradictory and throws, as is a cloud
-// record carrying both tier and currentTier (one claim per record — merged
-// records must pick one).
+// when staged records exist — and only then must it differ from every tier
+// store, since the namespace split only matters in use); staged is a
+// strict flag (exactly true or absent — truthy 1/'yes' fails like everywhere
+// else), and a staged record carrying tier/currentTier is contradictory and
+// throws, as is a cloud record carrying both tier and currentTier (one claim
+// per record — merged records must pick one).
 // Placement only: bytes are validated for shape (corrupt size fails fast)
 // but never compared — stores carry key strings, so size cannot drift.
 // Build records from engine files by ACTUAL placement, never desired:
@@ -38,16 +39,19 @@ import { validBytes, validKey, validTier } from './index.js';
 //               Nothing recreates bytes: converge by re-uploading with the
 //               handle AND storage class owning the expected store —
 //               staging.put() when expected is the pool, cloud put with the
-//               tier's class (tierClasses[to]) otherwise, never the put
-//               default (STANDARD would land a cold-expected object back in
-//               the hot tier and still drift). Then the record matches again.
+//               tier's class otherwise. Audit reports store names, not tier
+//               ids, so reverse-lookup first: tier = the tierMap key whose
+//               value is drift.expected, then tierClasses[tier]. Never the
+//               put default — STANDARD would land a cold-expected object back
+//               in the hot tier and still drift. Then the record matches again.
 //   misplaced — key exists, but not in its claimed store (tier says hot,
 //               the only copy sits in the cold store, or vice versa).
 //               Converge with the handles owning each side: put the bytes to
 //               the expected store with its class (staging.put when expected
-//               is the pool, cloud put with tierClasses[to] otherwise — the
-//               put default is STANDARD and would misplace a cold-expected
-//               object) and remove the stray copy from its
+//               is the pool, cloud put with the tier's class otherwise —
+//               reverse-lookup the tier id from drift.expected first, as
+//               drifts carry store names; the put default is STANDARD and
+//               would misplace a cold-expected object) and remove the stray copy from its
 //               store (staging.remove() for pool strays, provider remove()
 //               for cloud strays). plan() alone won't do it, because it
 //               converges on the tiering decision, not on audit's expected
@@ -64,9 +68,10 @@ import { validBytes, validKey, validTier } from './index.js';
 //               by filtering expected. Converge by removing from the right
 //               handle: pool orphans via staging.remove(), cloud orphans via
 //               provider remove().
-// Returns { drifts: [{ key, class, expected, found }], counts } sorted by
-// key (found sorted by store) — same logical inventory diffs clean no
-// matter what order records/listings were built in. Pure reporting:
+// Returns { drifts: [{ key, class, expected, found }], counts } — drifts
+// sorted by key, found sorted by store, so the same logical inventory
+// diffs clean no matter what order records/listings were built in
+// (counts is a fixed-shape tally, keyed by class). Pure reporting:
 // the engine moves bytes but never restores lost ones. Fails fast on
 // corrupt inventory or unknown stores instead of auditing against a
 // broken map.
@@ -93,12 +98,6 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
   if (ids.some((id, i) => id !== i))
     throw new Error('tierMap must list tiers 0..n-1 with no gaps');
   if (typeof poolStore !== 'string' || !poolStore) throw new Error('bad poolStore');
-  // The pool and the cloud are different namespaces/handles — a poolStore
-  // colliding with a tier store would collapse staged-expected and
-  // tier-expected to the same string and audit pool files as clean in the
-  // cloud (or vice versa).
-  if (Object.values(tierMap).includes(poolStore))
-    throw new Error(`poolStore collides with tier store ${poolStore}`);
   // Every listed store must be a known name (a tierMap value or poolStore)
   // — otherwise a typo'd tierMap would silently orphan a whole store
   // instead of throwing a config error. Unused tiers need no listing.
@@ -138,7 +137,15 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     if (!Object.hasOwn(stores, expected)) throw new Error(`unknown store ${expected}`);
     claimed.set(r.key, expected);
   }
-  if (needsPool && !Object.hasOwn(stores, poolStore)) throw new Error(`unknown store ${poolStore}`);
+  // Like existence, the pool/cloud namespace split only matters when the
+  // pool is actually used — a lone store literally named 'pool' with zero
+  // staged files audits as an ordinary tier store. With staged records, a
+  // colliding poolStore would collapse both expectations to one string.
+  if (needsPool) {
+    if (Object.values(tierMap).includes(poolStore))
+      throw new Error(`poolStore collides with tier store ${poolStore}`);
+    if (!Object.hasOwn(stores, poolStore)) throw new Error(`unknown store ${poolStore}`);
+  }
   const actual = new Map(); // key -> stores holding it, in stores-object order
   for (const [store, keys] of Object.entries(stores)) {
     if (!Array.isArray(keys)) throw new Error(`bad listing for ${store}`);
