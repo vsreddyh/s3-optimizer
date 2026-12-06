@@ -4,6 +4,7 @@ export { createS3Provider, buildLifecycleRules, normalizeTierClasses, validTags,
 export { createAzureProvider, buildAzureLifecycle, AZURE_TIERS } from './providers/azure.js';
 export { prepareUpload, putPrepared } from './upload.js';
 export { selectExpired, enforceQuota } from './retention.js';
+export { checkPromotion } from './fastlane.js';
 
 // Input 1: env vars — no defaults. Must have buckets, keys, regions.
 export function validateEnv(env = {}) {
