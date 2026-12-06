@@ -14,3 +14,7 @@ Retention — the cold tail does not grow forever:
 - `selectExpired(files, { maxAgeDays })` lists files older than the TTL.
 - `enforceQuota(files, { maxBytes })` lists oldest-first evictions to fit a byte budget.
 - `provider.remove(expired.map((e) => e.key), { dryRun: false })` deletes them (selectors return `{ key, bytes, reason }` objects — map to key strings first). S3 deletes via DeleteObjects chunked to 1000 keys per call, reporting per-key failures; Azure deletes blob by blob (no batch delete exists). Dry-run by default like everything else.
+
+Fast lane — hot files skip the nightly wait:
+- `checkPromotion(file, config)` replays the same tier decision for one file after a view/like event. Returns a move only when the file wants a *faster* tier; otherwise null. Feed it to `provider.transition([move], { dryRun: false })`.
+- Demotions stay with the nightly `plan()` pass — the lane only promotes, so burst traffic converges instead of flapping.
