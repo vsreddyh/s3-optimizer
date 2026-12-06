@@ -5,17 +5,23 @@ import { validBytes, validKey, validTier } from './index.js';
 // ([{ key, bytes?, tier, staged? }]); stores maps store names to KEY
 // STRINGS ({ standard: ['a', ...], ... }) — map list()/selector objects
 // first ({ pool: (await staging.list()).map((e) => e.key) }), the same
-// mapping step the remove() paths document. tierMap says which store each
-// tier lives in ({ 0: 'standard', 1: 'archive' }); every listed store must
-// be a tierMap value or poolStore, but unused tiers need no listing.
+// mapping step the remove() paths document. A missing listing asserts that
+// store is EMPTY: omit only stores you know hold nothing — orphans and
+// misplaced copies in an unlisted store are invisible, so when in doubt,
+// list it (even as []). tierMap says which store each tier lives in
+// ({ 0: 'standard', 1: 'archive' }); every listed store must be a tierMap
+// value or poolStore, but unused tiers need no listing. poolStore must
+// differ from every tier store (pool and cloud are different namespaces).
 // Staged files are expected in poolStore (default 'pool', only required
 // when staged records exist); a staged record carrying tier/currentTier
 // is contradictory and throws.
 // Four drift classes, worst first:
 //   nowhere   — record claims a tier but the key is in NO store (doc with
 //               no object anywhere; the data may be lost, not just moved).
-//               Nothing recreates bytes: converge by re-uploading/restoring
-//               from backup, then the record matches again.
+//               Nothing recreates bytes: converge by re-uploading with the
+//               handle owning the expected store (staging.put() when
+//               expected is the pool, cloud put/restore otherwise), then
+//               the record matches again.
 //   misplaced — key exists, but not in its claimed store (tier says hot,
 //               the only copy sits in the cold store, or vice versa).
 //               Converge with the handles owning each side: put the bytes to
@@ -51,6 +57,12 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     if (typeof store !== 'string' || !store) throw new Error(`bad store for tier ${tier}`);
   }
   if (typeof poolStore !== 'string' || !poolStore) throw new Error('bad poolStore');
+  // The pool and the cloud are different namespaces/handles — a poolStore
+  // colliding with a tier store would collapse staged-expected and
+  // tier-expected to the same string and audit pool files as clean in the
+  // cloud (or vice versa).
+  if (Object.values(tierMap).includes(poolStore))
+    throw new Error(`poolStore collides with tier store ${poolStore}`);
   // Every listed store must be a known name (a tierMap value or poolStore)
   // — otherwise a typo'd tierMap would silently orphan a whole store
   // instead of throwing a config error. Unused tiers need no listing.

@@ -98,6 +98,13 @@ test('stores take key strings — object listings must be mapped first', () => {
   });
 });
 
+test('poolStore colliding with a tier store throws', () => {
+  assert.throws(
+    () => auditDrift([], { standard: [] }, { tierMap: { 0: 'standard' }, poolStore: 'standard' }),
+    /poolStore collides with tier store standard/,
+  );
+});
+
 test('cloud-only estates need no pool store', () => {
   assert.deepEqual(
     auditDrift([{ key: 'a', tier: 0 }], { standard: ['a'], archive: [] }, { tierMap }),
