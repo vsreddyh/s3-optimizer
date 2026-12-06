@@ -109,6 +109,8 @@ test('duplicate tierMap values and tier conflicts throw', () => {
   );
 });
 
+test('staged records carrying a tier claim throw', () => {
+
 test('unused tiers need no listing, but unknown store names throw', () => {
   // single-store inventory: tier 1 unused, no archive key at all — fine
   assert.deepEqual(
@@ -128,7 +130,18 @@ test('unused tiers need no listing, but unknown store names throw', () => {
   );
 });
 
-test('staged records carrying a tier claim throw', () => {
+test('staged is a strict flag — truthy non-true fails like everywhere else', () => {
+  const stores = { standard: [], archive: [], pool: ['a'] };
+  for (const staged of [1, 'yes', 0, false]) {
+    assert.throws(
+      () => auditDrift([{ key: 'a', staged }], stores, { tierMap }),
+      /bad staged flag/,
+    );
+  }
+  // exactly true still works
+  assert.deepEqual(auditDrift([{ key: 'a', staged: true }], stores, { tierMap }).counts,
+    { nowhere: 0, misplaced: 0, redundant: 0, orphan: 0 });
+});
   const stores = { standard: [], archive: [], pool: ['a'] };
   assert.throws(
     () => auditDrift([{ key: 'a', staged: true, tier: 999 }], stores, { tierMap }),

@@ -5,7 +5,10 @@ import { validBytes, validKey, validTier } from './index.js';
 // ([{ key, bytes?, tier, staged? }]); stores maps store names to KEY
 // STRINGS ({ standard: ['a', ...], ... }) — map list()/selector objects
 // first ({ pool: (await staging.list()).map((e) => e.key) }), the same
-// mapping step the remove() paths document. A missing listing asserts that
+// mapping step the remove() paths document. List REAL stores (SDK bucket /
+// container listings) — partitioning engine files by currentTier rebuilds
+// the claim as the inventory and audits clean by construction, even when
+// the real bucket differs. A missing listing asserts that
 // store is EMPTY: omit only stores you know hold nothing — orphans and
 // misplaced copies in an unlisted store are invisible, so when in doubt,
 // list it (even as []). tierMap says which store each tier lives in
@@ -15,9 +18,13 @@ import { validBytes, validKey, validTier } from './index.js';
 // poolStore, but unused tiers need no listing. poolStore must
 // differ from every tier store (pool and cloud are different namespaces).
 // Staged files are expected in poolStore (default 'pool', only required
-// when staged records exist); a staged record carrying tier/currentTier
-// is contradictory and throws, as is a cloud record carrying both tier
-// and currentTier (one claim per record — merged records must pick one).
+// when staged records exist); staged is a strict flag (exactly true or
+// absent — truthy 1/'yes' fails like everywhere else), and a staged record
+// carrying tier/currentTier is contradictory and throws, as is a cloud
+// record carrying both tier and currentTier (one claim per record — merged
+// records must pick one).
+// Placement only: bytes are validated for shape (corrupt size fails fast)
+// but never compared — stores carry key strings, so size cannot drift.
 // Build records from engine files by ACTUAL placement, never desired:
 // tier means currentTier (missing reads as 0, like plan()), NOT pickTier()
 // output — auditing desired placement reports false drift on every file the
@@ -29,14 +36,18 @@ import { validBytes, validKey, validTier } from './index.js';
 //   nowhere   — record claims a tier but the key is in NO store (doc with
 //               no object anywhere; the data may be lost, not just moved).
 //               Nothing recreates bytes: converge by re-uploading with the
-//               handle owning the expected store (staging.put() when
-//               expected is the pool, cloud put/restore otherwise), then
-//               the record matches again.
+//               handle AND storage class owning the expected store —
+//               staging.put() when expected is the pool, cloud put with the
+//               tier's class (tierClasses[to]) otherwise, never the put
+//               default (STANDARD would land a cold-expected object back in
+//               the hot tier and still drift). Then the record matches again.
 //   misplaced — key exists, but not in its claimed store (tier says hot,
 //               the only copy sits in the cold store, or vice versa).
 //               Converge with the handles owning each side: put the bytes to
-//               the expected store (staging.put when expected is the pool,
-//               cloud put otherwise) and remove the stray copy from its
+//               the expected store with its class (staging.put when expected
+//               is the pool, cloud put with tierClasses[to] otherwise — the
+//               put default is STANDARD and would misplace a cold-expected
+//               object) and remove the stray copy from its
 //               store (staging.remove() for pool strays, provider remove()
 //               for cloud strays). plan() alone won't do it, because it
 //               converges on the tiering decision, not on audit's expected
@@ -49,8 +60,10 @@ import { validBytes, validKey, validTier } from './index.js';
 //               handle deletes the good copy and turns this into misplaced.
 //   orphan    — key sits in stores no record claims (leaked upload,
 //               manually placed object, or deleted record that missed).
-//               Converge by removing from the right handle: pool orphans
-//               via staging.remove(), cloud orphans via provider.remove().
+//               expected is always null for orphans — route by found[], not
+//               by filtering expected. Converge by removing from the right
+//               handle: pool orphans via staging.remove(), cloud orphans via
+//               provider remove().
 // Returns { drifts: [{ key, class, expected, found }], counts } sorted by
 // key (found sorted by store) — same logical inventory diffs clean no
 // matter what order records/listings were built in. Pure reporting:
@@ -102,7 +115,9 @@ export function auditDrift(records, stores, { tierMap, poolStore = 'pool' } = {}
     validKey(r.key);
     if (claimed.has(r.key)) throw new Error(`duplicate record for ${r.key}`);
     if (r.bytes !== undefined) validBytes(r.key, r.bytes);
-    if (r.staged) {
+    if (r.staged !== undefined && r.staged !== true)
+      throw new Error(`bad staged flag for ${r.key}`);
+    if (r.staged === true) {
       // A staged file lives in no cloud tier — a co-present tier claim is
       // contradictory (which store is expected?), so fail instead of
       // silently auditing against one half of a corrupt record.
