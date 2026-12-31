@@ -1,7 +1,7 @@
 name: opencode-review
 
-# Automatic PR review ONLY by Hy4 Flash via the OpenCode
-# GitHub action (https://opencode.ai/docs/github/ - Pull Request Example).
+# Automatic PR review ONLY by Hy4 Flash via the pinned OpenCode v1.19.6
+# CLI, installed explicitly (--version 1.19.6) and invoked as `opencode github run`.
 # Trigger is pull_request only: no /oc comment commands, no issue triage,
 # no schedules. Review-only: contents:read so it cannot push code; it posts
 # findings as PR comments.
