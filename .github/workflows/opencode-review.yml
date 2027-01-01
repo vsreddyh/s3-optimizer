@@ -47,24 +47,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           {
+            echo '=== CHANGED FILES ==='
+            gh pr diff --name-only "$PR_NUMBER" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/files.txt"
+            cat "$RUNNER_TEMP/files.txt"
+            echo ''
             echo '=== PR DIFF ==='
             gh pr diff "$PR_NUMBER" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/full.diff"
-            head -n 600 "$RUNNER_TEMP/full.diff" > "$RUNNER_TEMP/diff_head.txt"
-            head -c 30000 "$RUNNER_TEMP/diff_head.txt"
-            if [ "$(wc -c < "$RUNNER_TEMP/full.diff")" -gt 30000 ] || [ "$(wc -l < "$RUNNER_TEMP/full.diff")" -gt 600 ]; then
-              echo ''
-              echo '[PR DIFF TRUNCATED — review only the portion above]'
-            fi
-            for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
-              content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq '.content' 2>/dev/null || true)
-              if [ -n "$content" ]; then
-                echo "=== $f (base) ==="
-                printf '%s' "$content" | base64 -d | head -n 400
-              fi
+            awk 'n < 600 { print; n++ } END { if (n >= 600) print "[PR DIFF TRUNCATED]" }' "$RUNNER_TEMP/full.diff"
+            for ref in "$BASE_SHA" "$HEAD_SHA"; do
+              label=base
+              if [ "$ref" = "$HEAD_SHA" ]; then label=head; fi
+              for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
+                content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$ref" --jq '.content' 2>/dev/null || true)
+                if [ -z "$content" ] || [ "$content" = "null" ]; then
+                  continue
+                fi
+                echo "=== $f ($label) ==="
+                printf '%s' "$content" | base64 -d | awk 'n < 400 { print; n++ } END { if (n >= 400) print "[DOC TRUNCATED]" }'
+              done
             done
           } > "$RUNNER_TEMP/context.txt"
+          echo "Context bytes: $(wc -c < "$RUNNER_TEMP/context.txt")"
 
       - name: Run OpenCode review
         id: opencode
@@ -78,13 +84,17 @@ jobs:
             If there are none, say so once and stop.
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
-          opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -R -s -r '[split("\n")[] | fromjson? | select(.type == "text") | (.part.text // .text // "") | select(length > 0)] | last // ""' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+        run: |
+          opencode run --auto --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
+          jq -R -s -r '[split("\n")[] | fromjson? | select(.type == "text")] | group_by(.part.messageID // .messageID) | last // [] | map(.part.text // .text // "") | join("\n")' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
           fi
-          printf '%s\n' "$(head -c 59000 "$RUNNER_TEMP/review_full.txt")" > "$RUNNER_TEMP/review.txt"
+          awk 'BEGIN { max = 59000; n = 0; trunc = 0 }
+            n + length($0) + 1 <= max { print; n += length($0) + 1; next }
+            { trunc = 1 }
+            END { if (trunc) print "\n[REVIEW TRUNCATED]" }' "$RUNNER_TEMP/review_full.txt" > "$RUNNER_TEMP/review.txt"
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
             echo "body<<$DELIM"
