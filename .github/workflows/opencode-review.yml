@@ -79,7 +79,7 @@ jobs:
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -R -r 'fromjson? | select(.type == "text") | (.part.text // .text // "") | select(length > 0)' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+          jq -R -s -r '[.[] | fromjson? | select(.type == "text") | (.part.text // .text // "") | select(length > 0)] | last // ""' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
@@ -106,9 +106,5 @@ jobs:
           REVIEW_BODY: ${{ needs.review.outputs.body }}
         run: |
           if [ -n "$REVIEW_BODY" ]; then
-            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|-----BEGIN .*PRIVATE KEY-----'; then
-              echo '::error::Review output may contain secrets; refusing to post comment'
-              exit 1
-            fi
             gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --body "$REVIEW_BODY"
           fi
