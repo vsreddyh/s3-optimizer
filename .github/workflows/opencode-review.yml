@@ -5,12 +5,6 @@ name: opencode-review
 # no schedules. Review-only: contents:read so it cannot push code; it posts
 # findings as PR comments.
 #
-# The reviewer reads back scratch files it stages in /tmp. Paths outside the
-# checkout are gated on the external_directory permission, which defaults to
-# "ask" - and nothing can answer a prompt in CI, so the job sat until its
-# timeout. The repo-root opencode.json grants /tmp/* (the CLI's matcher turns
-# "*" into ".*", so that covers nested temp dirs too); do not delete it as
-# dead config (see #319).
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -47,13 +41,13 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENCODE_PERMISSION: '{"bash":{"*":"deny","gh*":"allow","gh pr review*":"deny"},"websearch":"deny","webfetch":"deny"}'
-          OPENCODE_CONFIG_CONTENT: '{"websearch":false}'
+          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr comment *","effect":"allow"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"shell:gh pr comment *","effect":"allow"},{"action":"tool.use","resource":"shell:gh pr view *","effect":"allow"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"}]}'
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PROMPT: |
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
             a false claim, and post them as a PR comment. Do not modify code,
             push commits, or create branches or PRs. If there are none, say so
             once and stop.
-            Post findings as a PR comment using `gh pr comment <number> --body ...`
-            (or `gh api` review comment); do not approve the PR.
+            Post findings as a PR comment using `gh pr comment ${{ github.event.pull_request.number }} --body ...`
+            ; do not approve the PR.
