@@ -50,7 +50,7 @@ jobs:
         id: opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"}]}'
+          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"read","resource":"*/.env*","effect":"deny"},{"action":"read","resource":"*/.ssh/*","effect":"deny"},{"action":"read","resource":"*/.config/gh/*","effect":"deny"},{"action":"read","resource":"*/credentials*","effect":"deny"},{"action":"read","resource":"/proc/*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"},{"action":"tool.use","resource":"external_directory:*","effect":"deny"},{"action":"tool.use","resource":"read:*/.env*","effect":"deny"},{"action":"tool.use","resource":"read:*/.ssh/*","effect":"deny"},{"action":"tool.use","resource":"read:*/.config/gh/*","effect":"deny"},{"action":"tool.use","resource":"read:*/credentials*","effect":"deny"},{"action":"tool.use","resource":"read:/proc/*","effect":"deny"}]}'
           PROMPT: |
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
@@ -58,10 +58,10 @@ jobs:
             If there are none, say so once and stop.
             Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
-          REVIEW=$(opencode run --auto -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-diff>\n'"$(cat "$RUNNER_TEMP/pr.diff")"$'\n</pr-diff>')
+          opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-diff>\n'"$(cat "$RUNNER_TEMP/pr.diff")"$'\n</pr-diff>' > "$RUNNER_TEMP/review.jsonl"
           {
             echo 'body<<OPENCODE_REVIEW_EOF'
-            printf '%s\n' "$REVIEW" | head -c 60000
+            jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000
             echo 'OPENCODE_REVIEW_EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -79,5 +79,9 @@ jobs:
           REVIEW_BODY: ${{ needs.review.outputs.body }}
         run: |
           if [ -n "$REVIEW_BODY" ]; then
+            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'OPENCODE_API_KEY|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN .*PRIVATE KEY-----'; then
+              echo '::error::Review output may contain secrets; refusing to post comment'
+              exit 1
+            fi
             gh pr comment "$PR_NUMBER" --body "$REVIEW_BODY"
           fi
