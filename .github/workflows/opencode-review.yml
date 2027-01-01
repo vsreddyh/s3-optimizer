@@ -99,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           opencode run --auto --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -R -s -r '[split("\n")[] | fromjson? | select(.type == "text") | {id:((.part | objects | .id) // .id // .messageID // "text"), text:((.part | objects | .text) // .text // (if (.part | type) == "string" then .part else "" end))} | select(.text | length > 0) | group_by(.id) | map(.[-1].text) | join("\n")]' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+          jq -R -s -r '[split("\n")[] | fromjson? | objects | select(.type == "text") | {id:((.part | objects | .id) // .id // .messageID // "text"), text:((.part | objects | .text) // .text // (if (.part | type) == "string" then .part else "" end))} | select(.text | length > 0) | group_by(.id) | map(.[-1].text) | join("\n")]' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
