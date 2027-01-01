@@ -44,6 +44,7 @@ jobs:
           OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr comment *","effect":"allow"},{"action":"shell","resource":"gh pr diff *","effect":"allow"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"shell:gh pr comment *","effect":"allow"},{"action":"tool.use","resource":"shell:gh pr diff *","effect":"allow"},{"action":"tool.use","resource":"shell:gh pr view *","effect":"allow"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"}]}'
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PROMPT: |
+            Review statically using only the allowed `gh pr diff`, `gh pr view`, and `gh pr comment` commands; do not run builds, edits, or other shell commands.
             First run `gh pr diff ${{ github.event.pull_request.number }}` to inspect the PR changes before reviewing.
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
