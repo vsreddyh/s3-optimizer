@@ -44,23 +44,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh pr diff "$PR_NUMBER" | head -c 30000 > "$RUNNER_TEMP/pr.diff"
+        run: |
+          {
+            echo '=== PR DIFF ==='
+            gh pr diff "$PR_NUMBER" | head -c 20000
+            for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
+              if [ -f "$f" ]; then
+                echo "=== $f ==="
+                head -c 4000 "$f"
+              fi
+            done
+          } > "$RUNNER_TEMP/context.txt"
 
       - name: Run OpenCode review
         id: opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"shell","resource":"git log *","effect":"allow"},{"action":"shell","resource":"git diff *","effect":"allow"},{"action":"shell","resource":"git status *","effect":"allow"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"read","resource":"*/.env*","effect":"deny"},{"action":"read","resource":"*/.ssh/*","effect":"deny"},{"action":"read","resource":"*/.config/gh/*","effect":"deny"},{"action":"read","resource":"*/credentials*","effect":"deny"},{"action":"read","resource":"/proc/*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"shell:git log *","effect":"allow"},{"action":"tool.use","resource":"shell:git diff *","effect":"allow"},{"action":"tool.use","resource":"shell:git status *","effect":"allow"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"},{"action":"tool.use","resource":"external_directory:*","effect":"deny"},{"action":"tool.use","resource":"read:*/.env*","effect":"deny"},{"action":"tool.use","resource":"read:*/.ssh/*","effect":"deny"},{"action":"tool.use","resource":"read:*/.config/gh/*","effect":"deny"},{"action":"tool.use","resource":"read:*/credentials*","effect":"deny"},{"action":"tool.use","resource":"read:/proc/*","effect":"deny"}]}'
+          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"deny"},{"action":"glob","resource":"*","effect":"deny"},{"action":"grep","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}'
           PROMPT: |
-            Keep tool use minimal (at most a few file reads or read-only git inspection commands), then return your findings immediately as plain text. Do not attempt builds or any command not listed.
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
             a false claim. Do not modify code, push commits, or create branches or PRs.
             If there are none, say so once and stop.
-            Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
+            No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
-          opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-diff>\n'"$(cat "$RUNNER_TEMP/pr.diff")"$'\n</pr-diff>' > "$RUNNER_TEMP/review.jsonl"
-          echo "JSONL diagnostic: $(wc -c < "$RUNNER_TEMP/review.jsonl") bytes, $(grep -c '"type":"text"' "$RUNNER_TEMP/review.jsonl" || true) text events"
+          opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
+          echo "JSONL diagnostic: $(wc -c < "$RUNNER_TEMP/review.jsonl") bytes, $(jq -s '[.[] | select(.type == "text" and .part.type == "text")] | length' "$RUNNER_TEMP/review.jsonl") text events"
           {
             echo 'body<<OPENCODE_REVIEW_EOF'
             jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000
