@@ -73,7 +73,6 @@ jobs:
             If there are none, say so once and stop.
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
-        run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
           jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000 > "$RUNNER_TEMP/review.txt"
           if [ ! -s "$RUNNER_TEMP/review.txt" ]; then
@@ -98,7 +97,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REVIEW_BODY: ${{ needs.review.outputs.body }}
-        run: |
         run: |
           if [ -n "$REVIEW_BODY" ]; then
             if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'OPENCODE_API_KEY[[:space:]]*[:=][[:space:]]*[^[:space:]]+|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN .*PRIVATE KEY-----'; then
