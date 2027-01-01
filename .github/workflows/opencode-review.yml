@@ -79,16 +79,17 @@ jobs:
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -r 'select(.type == "text") | (.part.text // .text // "") | select(length > 0)' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+          jq -R -r 'fromjson? | select(.type == "text") | (.part.text // .text // "") | select(length > 0)' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
           fi
           printf '%s\n' "$(head -c 59000 "$RUNNER_TEMP/review_full.txt")" > "$RUNNER_TEMP/review.txt"
+          DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
-            echo 'body<<OPENCODE_REVIEW_EOF'
+            echo "body<<$DELIM"
             cat "$RUNNER_TEMP/review.txt"
-            echo 'OPENCODE_REVIEW_EOF'
+            echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
 
   post-review:
@@ -101,12 +102,11 @@ jobs:
       - name: Post review comment
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REVIEW_BODY: ${{ needs.review.outputs.body }}
         run: |
           if [ -n "$REVIEW_BODY" ]; then
-            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'OPENCODE_API_KEY[[:space:]]*[:=][[:space:]]*[^[:space:]]+|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN .*PRIVATE KEY-----'; then
+            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{24,}|AKIA[0-9A-Z]{16}|-----BEGIN .*PRIVATE KEY-----'; then
               echo '::error::Review output may contain secrets; refusing to post comment'
               exit 1
             fi
