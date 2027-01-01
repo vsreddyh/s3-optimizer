@@ -50,13 +50,18 @@ jobs:
         run: |
           {
             echo '=== PR DIFF ==='
-            gh pr diff "$PR_NUMBER" > "$RUNNER_TEMP/full.diff"
-            head -n 600 "$RUNNER_TEMP/full.diff"
+            gh pr diff "$PR_NUMBER" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/full.diff"
+            head -n 600 "$RUNNER_TEMP/full.diff" > "$RUNNER_TEMP/diff_head.txt"
+            head -c 30000 "$RUNNER_TEMP/diff_head.txt"
+            if [ "$(wc -c < "$RUNNER_TEMP/full.diff")" -gt 30000 ] || [ "$(wc -l < "$RUNNER_TEMP/full.diff")" -gt 600 ]; then
+              echo ''
+              echo '[PR DIFF TRUNCATED — review only the portion above]'
+            fi
             for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
               content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq '.content' 2>/dev/null || true)
               if [ -n "$content" ]; then
                 echo "=== $f (base) ==="
-                printf '%s' "$content" | base64 -d | head -n 200
+                printf '%s' "$content" | base64 -d | head -n 400
               fi
             done
           } > "$RUNNER_TEMP/context.txt"
@@ -73,12 +78,14 @@ jobs:
             If there are none, say so once and stop.
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
+        run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000 > "$RUNNER_TEMP/review.txt"
-          if [ ! -s "$RUNNER_TEMP/review.txt" ]; then
+          jq -r 'select(.type == "text") | (.part.text // .text // "") | select(length > 0)' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+          if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
           fi
+          printf '%s\n' "$(head -c 59000 "$RUNNER_TEMP/review_full.txt")" > "$RUNNER_TEMP/review.txt"
           {
             echo 'body<<OPENCODE_REVIEW_EOF'
             cat "$RUNNER_TEMP/review.txt"
@@ -95,6 +102,7 @@ jobs:
       - name: Post review comment
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REVIEW_BODY: ${{ needs.review.outputs.body }}
         run: |
@@ -103,5 +111,5 @@ jobs:
               echo '::error::Review output may contain secrets; refusing to post comment'
               exit 1
             fi
-            gh pr comment "$PR_NUMBER" --body "$REVIEW_BODY"
+            gh pr comment "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --body "$REVIEW_BODY"
           fi
