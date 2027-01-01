@@ -52,7 +52,7 @@ jobs:
           {
             echo '=== CHANGED FILES ==='
             gh pr diff --name-only "$PR_NUMBER" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/files.txt"
-            cat "$RUNNER_TEMP/files.txt"
+            awk 'n < 200 { print; n++ } END { if (n >= 200) print "[FILE LIST TRUNCATED]" }' "$RUNNER_TEMP/files.txt"
             echo ''
             echo '=== PR DIFF ==='
             gh pr diff "$PR_NUMBER" -R "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/full.diff"
@@ -65,27 +65,37 @@ jobs:
                 if [ -z "$content" ] || [ "$content" = "null" ]; then
                   continue
                 fi
+                key="$f:$label"
+                case "$label" in
+                  base) base_content="$content" ;;
+                  head) if [ "$content" = "$base_content" ]; then continue; fi ;;
+                esac
                 echo "=== $f ($label) ==="
                 printf '%s' "$content" | base64 -d | awk 'n < 400 { print; n++ } END { if (n >= 400) print "[DOC TRUNCATED]" }'
               done
             done
-          } > "$RUNNER_TEMP/context.txt"
+          } > "$RUNNER_TEMP/context_full.txt"
+          awk 'BEGIN { max = 60000; n = 0; trunc = 0 }
+            n + length($0) + 1 <= max { print; n += length($0) + 1; next }
+            { trunc = 1 }
+            END { if (trunc) print "[CONTEXT TRUNCATED]" }' "$RUNNER_TEMP/context_full.txt" > "$RUNNER_TEMP/context.txt"
           echo "Context bytes: $(wc -c < "$RUNNER_TEMP/context.txt")"
 
       - name: Run OpenCode review
         id: opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"deny"},{"action":"glob","resource":"*","effect":"deny"},{"action":"grep","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"*","effect":"deny"}]}'
+          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"question","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"},{"action":"tool.use","resource":"external_directory:*","effect":"deny"},{"action":"tool.use","resource":"subagent:*","effect":"deny"},{"action":"tool.use","resource":"question:*","effect":"deny"}]}'
           PROMPT: |
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
             a false claim. Do not modify code, push commits, or create branches or PRs.
             If there are none, say so once and stop.
-            No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
+            Read-only file inspection (read, glob, grep) is available within the checkout; no shell or outside-repo access. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
+        run: |
         run: |
           opencode run --auto --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          jq -R -s -r '[split("\n")[] | fromjson? | select(.type == "text")] | group_by(.part.messageID // .messageID) | last // [] | map(.part.text // .text // "") | join("\n")' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
+          jq -R -s -r '[split("\n")[] | fromjson? | select(.type == "text") | (.part.text // .text // "") | select(length > 0)] | join("\n")' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
             echo '::error::No review text produced by opencode run'
             exit 1
