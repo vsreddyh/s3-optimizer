@@ -46,14 +46,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           {
             echo '=== PR DIFF ==='
-            gh pr diff "$PR_NUMBER" | head -c 20000
+            gh pr diff "$PR_NUMBER" > "$RUNNER_TEMP/full.diff"
+            head -n 600 "$RUNNER_TEMP/full.diff"
             for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
-              if [ -f "$f" ]; then
-                echo "=== $f ==="
-                head -c 4000 "$f"
+              content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq '.content' 2>/dev/null || true)
+              if [ -n "$content" ]; then
+                echo "=== $f (base) ==="
+                printf '%s' "$content" | base64 -d | head -n 200
               fi
             done
           } > "$RUNNER_TEMP/context.txt"
@@ -70,11 +73,16 @@ jobs:
             If there are none, say so once and stop.
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
+        run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
-          echo "JSONL diagnostic: $(wc -c < "$RUNNER_TEMP/review.jsonl") bytes, $(jq -s '[.[] | select(.type == "text" and .part.type == "text")] | length' "$RUNNER_TEMP/review.jsonl") text events"
+          jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000 > "$RUNNER_TEMP/review.txt"
+          if [ ! -s "$RUNNER_TEMP/review.txt" ]; then
+            echo '::error::No review text produced by opencode run'
+            exit 1
+          fi
           {
             echo 'body<<OPENCODE_REVIEW_EOF'
-            jq -r 'select(.type == "text" and .part.type == "text") | .part.text' "$RUNNER_TEMP/review.jsonl" | head -c 60000
+            cat "$RUNNER_TEMP/review.txt"
             echo 'OPENCODE_REVIEW_EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -91,8 +99,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REVIEW_BODY: ${{ needs.review.outputs.body }}
         run: |
+        run: |
           if [ -n "$REVIEW_BODY" ]; then
-            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'OPENCODE_API_KEY|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN .*PRIVATE KEY-----'; then
+            if printf '%s\n' "$REVIEW_BODY" | grep -Eq 'OPENCODE_API_KEY[[:space:]]*[:=][[:space:]]*[^[:space:]]+|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN .*PRIVATE KEY-----'; then
               echo '::error::Review output may contain secrets; refusing to post comment'
               exit 1
             fi
