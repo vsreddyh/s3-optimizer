@@ -1,10 +1,12 @@
+# Automatic PR review by Hy4 Flash via the latest OpenCode CLI.
+# The review job is gated by a GitHub Environment: PRs filed by the repo owner
+# use `opencode-review-owner`; all others require approval in `opencode-review`
+# before secrets are exposed. Fork PRs are skipped (no repository secrets).
+# The agent has no shell, edit, Code Mode, or web tools and no GitHub token;
+# a separate trusted job posts the review text as a PR comment.
+
 name: opencode-review
 
-# Automatic PR review ONLY by Hy4 Flash via the latest OpenCode CLI.
-# Trigger is pull_request only: no /oc comment commands, no issue triage,
-# no schedules. Review-only: contents:read so it cannot push code; it posts
-# findings as PR comments.
-#
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -13,15 +15,18 @@ concurrency:
   group: opencode-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   review:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: ${{ github.event.pull_request.author_association == 'OWNER' && 'opencode-review-owner' || 'opencode-review' }}
     permissions:
       contents: read
-      pull-requests: write
-      issues: write
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,21 +40,44 @@ jobs:
           export PATH="$HOME/.opencode/bin:$PATH"
           opencode --version
 
+      - name: Fetch PR diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr diff "$PR_NUMBER" | head -c 30000 > "$RUNNER_TEMP/pr.diff"
+
       - name: Run OpenCode review
-        run: opencode run --auto -m opencode-go/hy4-flash "$PROMPT"
+        id: opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr comment *","effect":"allow"},{"action":"shell","resource":"gh pr diff *","effect":"allow"},{"action":"shell","resource":"gh pr view *","effect":"allow"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"},{"action":"shell","resource":"gh pr review *","effect":"deny"},{"action":"shell","resource":"gh pr comment *--body-file*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"shell:gh pr comment *","effect":"allow"},{"action":"tool.use","resource":"shell:gh pr diff *","effect":"allow"},{"action":"tool.use","resource":"shell:gh pr view *","effect":"allow"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"},{"action":"tool.use","resource":"shell:gh pr review *","effect":"deny"},{"action":"tool.use","resource":"shell:gh pr comment *--body-file*","effect":"deny"}]}'
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          OPENCODE_CONFIG_CONTENT: '{"websearch":false,"permissions":[{"action":"shell","resource":"*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"execute","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"deny"},{"action":"websearch","resource":"*","effect":"deny"}],"policies":[{"action":"tool.use","resource":"shell:*","effect":"deny"},{"action":"tool.use","resource":"edit:*","effect":"deny"},{"action":"tool.use","resource":"execute:*","effect":"deny"},{"action":"tool.use","resource":"webfetch:*","effect":"deny"},{"action":"tool.use","resource":"websearch:*","effect":"deny"}]}'
           PROMPT: |
-            Review statically using only the allowed `gh pr diff`, `gh pr view`, and `gh pr comment` commands; do not run builds, edits, or other shell commands.
-            First run `gh pr diff ${{ github.event.pull_request.number }}` to inspect the PR changes before reviewing.
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
-            a false claim, and post them as a PR comment. Do not modify code,
-            push commits, or create branches or PRs. If there are none, say so
-            once and stop.
-            Post findings as a PR comment using `gh pr comment ${{ github.event.pull_request.number }} --body ...`
-            ; do not approve the PR.
+            a false claim. Do not modify code, push commits, or create branches or PRs.
+            If there are none, say so once and stop.
+            Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
+        run: |
+          REVIEW=$(opencode run --auto -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-diff>\n'"$(cat "$RUNNER_TEMP/pr.diff")"$'\n</pr-diff>')
+          {
+            echo 'body<<OPENCODE_REVIEW_EOF'
+            printf '%s\n' "$REVIEW" | head -c 60000
+            echo 'OPENCODE_REVIEW_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+  post-review:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: review
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post review comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REVIEW_BODY: ${{ needs.review.outputs.body }}
+        run: |
+          if [ -n "$REVIEW_BODY" ]; then
+            gh pr comment "$PR_NUMBER" --body "$REVIEW_BODY"
+          fi
