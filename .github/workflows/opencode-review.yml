@@ -78,7 +78,6 @@ jobs:
             If there are none, say so once and stop.
             No tools are available; review only the provided context. Return your findings as plain text only; the workflow posts them as a PR comment. Do not approve the PR.
         run: |
-        run: |
           opencode run --auto --agent plan --format json -m opencode-go/hy4-flash "$PROMPT"$'\n\n<pr-context>\n'"$(cat "$RUNNER_TEMP/context.txt")"$'\n</pr-context>' > "$RUNNER_TEMP/review.jsonl"
           jq -r 'select(.type == "text") | (.part.text // .text // "") | select(length > 0)' "$RUNNER_TEMP/review.jsonl" > "$RUNNER_TEMP/review_full.txt"
           if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
