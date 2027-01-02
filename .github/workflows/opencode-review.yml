@@ -66,7 +66,7 @@ jobs:
           CTX_DELIM="PR_CONTEXT_$(date +%s%N)"
           printf '%s' "$CTX_DELIM" > "$RUNNER_TEMP/ctx_delim.txt"
           git diff --name-only "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/files.txt"
-          git diff "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/full.diff"
+          git diff "$BASE_SHA...$HEAD_SHA" | sed 's/^=== /UNTRUSTED DIFF LINE: === /' > "$RUNNER_TEMP/full.diff"
           if [ ! -s "$RUNNER_TEMP/files.txt" ] || [ ! -s "$RUNNER_TEMP/full.diff" ]; then
             echo '::error::Empty PR diff or changed-file list'
             exit 1
@@ -93,8 +93,7 @@ jobs:
           LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 40000; n = 0 }
             n + length($0) + 1 <= max { print; n += length($0) + 1; next }
             { print "[DIFF TRUNCATED]"; print "::warning::PR diff truncated at 40000 bytes" >> ENVIRON["WARN"]; exit }' "$RUNNER_TEMP/diff.txt" > "$RUNNER_TEMP/diff_capped.txt"
-          sed 's/^=== /UNTRUSTED DIFF LINE: === /' "$RUNNER_TEMP/diff_capped.txt" > "$RUNNER_TEMP/diff_safe.txt"
-          cat "$RUNNER_TEMP/docs_capped.txt" "$RUNNER_TEMP/diff_safe.txt" > "$RUNNER_TEMP/context.txt"
+          cat "$RUNNER_TEMP/docs_capped.txt" "$RUNNER_TEMP/diff_capped.txt" > "$RUNNER_TEMP/context.txt"
           if [ -s "$RUNNER_TEMP/warnings.txt" ]; then
             echo '=== TRUNCATION / FETCH NOTICES ===' >> "$RUNNER_TEMP/context.txt"
             sed 's/^::warning:://' "$RUNNER_TEMP/warnings.txt" >> "$RUNNER_TEMP/context.txt"
