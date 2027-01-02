@@ -58,6 +58,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          POLICY_DOCS: "AGENTS.md"
         run: |
           set -euo pipefail
           : > "$RUNNER_TEMP/warnings.txt"
@@ -72,7 +73,6 @@ jobs:
           {
             for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
               if ! git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then
-                echo "::warning::$f does not exist at base SHA" >> "$RUNNER_TEMP/warnings.txt"
                 continue
               fi
               echo "=== $f (base policy) ==="
