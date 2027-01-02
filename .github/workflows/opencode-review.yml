@@ -80,7 +80,7 @@ jobs:
               git show "$BASE_SHA:$f" | WARN="$RUNNER_TEMP/warnings.txt" awk '{ n++ } n <= 800 { print } END { if (n > 800) { print "[DOC TRUNCATED]"; print "::warning::Doc truncated at 800 lines" >> ENVIRON["WARN"] } }' 
             done
           } > "$RUNNER_TEMP/docs.txt"
-          LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 75000; n = 0 }
+          LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 40000; n = 0 }
             n + length($0) + 1 <= max { print; n += length($0) + 1; next }
             { print "[DOCS TRUNCATED]"; print "::warning::Policy docs truncated at 40000 bytes" >> ENVIRON["WARN"]; exit }' "$RUNNER_TEMP/docs.txt" > "$RUNNER_TEMP/docs_capped.txt"
           {
