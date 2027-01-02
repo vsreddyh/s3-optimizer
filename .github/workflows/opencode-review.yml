@@ -39,7 +39,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          git ls-tree -r --name-only "$BASE_SHA" | grep -E '(^|/)AGENTS\.md$|^portfolio/README\.md$' | while IFS= read -r rel; do
+          git ls-tree -r --name-only "$BASE_SHA" | { grep -E '(^|/)AGENTS\.md$|^portfolio/README\.md$' || true; } | while IFS= read -r rel; do
             mkdir -p "$(dirname "$rel")"
             git show "$BASE_SHA:$rel" > "$rel"
           done
