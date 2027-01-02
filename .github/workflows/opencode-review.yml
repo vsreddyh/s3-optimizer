@@ -190,14 +190,18 @@ jobs:
                   failed.append(i)
                   findings.append(f"### Part {i}/{len(chunks)}\n[Review of diff part {i} timed out]")
 
+          print(f"Reviewed {len(chunks)} diff part(s); failed parts: {failed or 'none'}")
+          if failed:
+              print("::error::One or more review parts failed or timed out")
+              sys.exit(1)
+          if not findings:
+              print("::error::No review text produced by opencode run")
+              sys.exit(1)
           combined = "\n\n".join(findings).strip()
-          if not combined:
-              combined = "No behaviour-level problems found."
-          if len(chunks) == 1 and not failed:
-              combined = findings[0].split("\n", 1)[-1].strip() if findings else combined
+          if len(chunks) == 1:
+              combined = findings[0].split("\n", 1)[-1].strip()
           with open(out_path, "w", encoding="utf-8") as f:
               f.write(combined[:59000] + "\n")
-          print(f"Reviewed {len(chunks)} diff part(s); failed parts: {failed or 'none'}")
           PY
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
