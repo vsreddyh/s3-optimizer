@@ -167,7 +167,7 @@ jobs:
           failed = []
           def review_part(item):
               i, chunk = item
-              file_section = ("\n=== CHANGED FILES ===\n" + files) if i == 1 else "\n[Changed files were listed in part 1]"
+              file_section = ("\n=== CHANGED FILES ===\n" + files) if i == 1 else "\n=== CHANGED FILES ===\n[Full list was provided in part 1]"
               safe_docs = docs.replace(ctx_delim, "CTX_DELIM_REDACTED")
               safe_files = files.replace(ctx_delim, "CTX_DELIM_REDACTED")
               safe_chunk = chunk.replace(ctx_delim, "CTX_DELIM_REDACTED")
