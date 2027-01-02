@@ -120,12 +120,12 @@ jobs:
           set -euo pipefail
           CTX_DELIM=$(cat "$RUNNER_TEMP/ctx_delim.txt")
           set +e
-          {{
+          {
             printf '%s\n' "$PROMPT"
             printf '\n%s\n' "$CTX_DELIM"
             cat "$RUNNER_TEMP/context.txt"
             printf '\n%s\n' "$CTX_DELIM"
-          }} | timeout 240 opencode run --auto --format json -m opencode-go/hy4-flash > "$RUNNER_TEMP/review.jsonl"
+          } | timeout 240 opencode run --auto --format json -m opencode-go/hy4-flash > "$RUNNER_TEMP/review.jsonl"
           json_rc=$?
           set -e
           if [ "$json_rc" -ne 0 ]; then
@@ -183,12 +183,12 @@ jobs:
           if [ "$json_rc" -ne 0 ] || [ "$(wc -c < "$RUNNER_TEMP/review_full.txt")" -lt 10 ]; then
             echo '::warning::JSON review extraction empty or trivial; retrying with default text output'
             set +e
-            {{
+            {
               printf '%s\n' "$PROMPT"
               printf '\n%s\n' "$CTX_DELIM"
               cat "$RUNNER_TEMP/context.txt"
               printf '\n%s\n' "$CTX_DELIM"
-            }} | timeout 240 opencode run --auto -m opencode-go/hy4-flash > "$RUNNER_TEMP/review_full.txt"
+            } | timeout 240 opencode run --auto -m opencode-go/hy4-flash > "$RUNNER_TEMP/review_full.txt"
             text_rc=$?
             set -e
             if [ "$text_rc" -ne 0 ]; then
@@ -204,7 +204,7 @@ jobs:
             n + length($0) + 1 <= max { print; n += length($0) + 1; next }
             { print "[REVIEW TRUNCATED]"; print "::warning::Review text truncated at 59000 bytes" >> ENVIRON["WARN"]; exit }' "$RUNNER_TEMP/review_full.txt" > "$RUNNER_TEMP/review.txt"
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
-          {{
+          {
             echo "body<<$DELIM"
             cat "$RUNNER_TEMP/review.txt"
             echo "$DELIM"
