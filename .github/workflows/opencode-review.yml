@@ -138,6 +138,7 @@ jobs:
           fi
           : > "$RUNNER_TEMP/review_full.txt"
           if [ "$json_rc" -eq 0 ]; then
+            set +e
             python3 - "$RUNNER_TEMP/review.jsonl" "$RUNNER_TEMP/review_full.txt" <<'PY'
           import json, sys
           events = []
