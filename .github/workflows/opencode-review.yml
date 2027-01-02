@@ -71,14 +71,12 @@ jobs:
           fi
           {
             for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
-              content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq -r '.content' 2>/dev/null || true)
-              if [ -z "$content" ] || [ "$content" = "null" ]; then
-                echo "::warning::Could not fetch $f at base SHA" >> "$RUNNER_TEMP/warnings.txt"
+              if ! git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then
+                echo "::warning::$f does not exist at base SHA" >> "$RUNNER_TEMP/warnings.txt"
                 continue
               fi
               echo "=== $f (base policy) ==="
-              decoded=$(printf '%s' "$content" | base64 -d 2>/dev/null) || { echo "::warning::Could not decode $f" >> "$RUNNER_TEMP/warnings.txt"; continue; }
-              printf '%s\n' "$decoded" | WARN="$RUNNER_TEMP/warnings.txt" awk '{ n++ } n <= 400 { print } END { if (n > 400) { print "[DOC TRUNCATED]"; print "::warning::Doc truncated at 400 lines" >> ENVIRON["WARN"] } }' 
+              git show "$BASE_SHA:$f" | WARN="$RUNNER_TEMP/warnings.txt" awk '{ n++ } n <= 400 { print } END { if (n > 400) { print "[DOC TRUNCATED]"; print "::warning::Doc truncated at 400 lines" >> ENVIRON["WARN"] } }' 
             done
           } > "$RUNNER_TEMP/docs.txt"
           LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 20000; n = 0 }
