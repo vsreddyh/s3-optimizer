@@ -71,7 +71,7 @@ jobs:
           fi
           {
             for f in AGENTS.md resume/AGENTS.md portfolio/README.md; do
-              content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq '.content' 2>/dev/null || true)
+              content=$(gh api "repos/${GITHUB_REPOSITORY}/contents/$f?ref=$BASE_SHA" --jq -r '.content' 2>/dev/null || true)
               if [ -z "$content" ] || [ "$content" = "null" ]; then
                 echo "::warning::Could not fetch $f at base SHA" >> "$RUNNER_TEMP/warnings.txt"
                 continue
