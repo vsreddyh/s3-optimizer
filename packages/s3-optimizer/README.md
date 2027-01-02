@@ -17,7 +17,10 @@ preview every dollar before spending a cent.
 import {
   analyze, plan, report, createS3Provider,
 } from 's3-optimizer';
-import { S3Client, CopyObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client, CopyObjectCommand, PutObjectCommand,
+  DeleteObjectsCommand, PutBucketLifecycleConfigurationCommand,
+} from '@aws-sdk/client-s3';
 
 // 1. Describe your files. currentTier is where each file lives today
 //    (missing means tier 0 — new/untiered).
@@ -37,7 +40,12 @@ console.log(report(before, moves).savings); // > 0 means it pays
 //    so tests run offline and you control credentials.
 const sdk = new S3Client({ region: 'us-east-1' }); // your configured client
 const s3 = createS3Provider({
-  client: { copyObject: (p) => sdk.send(new CopyObjectCommand(p)) },
+  client: {
+    copyObject: (p) => sdk.send(new CopyObjectCommand(p)),
+    putObject: (p) => sdk.send(new PutObjectCommand(p)),
+    deleteObjects: (p) => sdk.send(new DeleteObjectsCommand(p)),
+    putBucketLifecycleConfiguration: (p) => sdk.send(new PutBucketLifecycleConfigurationCommand(p)),
+  },
   bucket: 'assets',
 });
 await s3.transition(moves); // dry run: [{ ..., applied: false }], zero SDK calls
@@ -63,7 +71,9 @@ await s3.transition(moves, { dryRun: false }); // for real
 
 - **Dry-run by default.** Every mutating call takes `{ dryRun: true }` unless
   you pass *exactly* `dryRun: false`. Missing, null, `0`, `""` all stay dry,
-  so mis-wired options can't write.
+  so mis-wired options can't write. One exception: `staging.put()` always
+  writes — pool writes have no preview (`staging.get`/`list` only read;
+  `staging.remove()` and `promoteStaged()` are dry-run like the rest).
 - **Fail fast, in plain words.** Bad input throws `Error` with a specific
   message (`bad key`, `duplicate file a`, `no class for tier 2`). Nothing is
   coerced, defaulted silently, or skipped — except where documented.
@@ -106,7 +116,8 @@ run offline and real SDKs get wrapped in one line:
 
 ```js
 // S3 (AWS SDK v3 has no .copyObject method — wrap your configured client once)
-import { S3Client } from '@aws-sdk/client-s3';
+import { createS3Provider } from 's3-optimizer';
+import { S3Client, CopyObjectCommand, PutObjectCommand, DeleteObjectsCommand, PutBucketLifecycleConfigurationCommand } from '@aws-sdk/client-s3';
 const sdk = new S3Client({ region: 'us-east-1' });
 const s3 = createS3Provider({
   client: {
