@@ -208,7 +208,7 @@ jobs:
             echo "body<<$DELIM"
             cat "$RUNNER_TEMP/review.txt"
             echo "$DELIM"
-          }} >> "$GITHUB_OUTPUT"
+          } >> "$GITHUB_OUTPUT"
   post-review:
     timeout-minutes: 5
     if: always() && github.event.pull_request.head.repo.full_name == github.repository && (needs.review.result == 'success' || needs.review.result == 'failure')
