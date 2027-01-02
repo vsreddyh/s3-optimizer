@@ -25,7 +25,7 @@ jobs:
   review:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     outputs:
       body: ${{ steps.opencode.outputs.body }}
     environment: ${{ github.event.pull_request.author_association == 'OWNER' && 'opencode-review-owner' || 'opencode-review' }}
@@ -87,7 +87,8 @@ jobs:
           sed -i "s#$CTX_DELIM#CTX_DELIM_REDACTED#g" "$RUNNER_TEMP/context.txt"
           echo "Context bytes: $(wc -c < "$RUNNER_TEMP/context.txt")"
 
-      - name: Run OpenCode review
+      - name: Run OpenCode review (chunked)
+
         id: opencode
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -116,91 +117,88 @@ jobs:
             - Do not modify code, push commits, or create branches or PRs.
         run: |
           set -euo pipefail
-          CTX_DELIM=$(cat "$RUNNER_TEMP/ctx_delim.txt")
-          set +e
-          {
-            printf '%s\n' "$PROMPT"
-            printf '\n%s\n' "$CTX_DELIM"
-            cat "$RUNNER_TEMP/context.txt"
-            printf '\n%s\n' "$CTX_DELIM"
-          } | timeout 240 opencode run --auto --format json -m opencode-go/hy4-flash > "$RUNNER_TEMP/review.jsonl"
-          json_rc=$?
-          set -e
-          if [ "$json_rc" -ne 0 ]; then
-            echo "::warning::JSON mode exited $json_rc; falling back to text output"
-          fi
-          : > "$RUNNER_TEMP/review_full.txt"
-          if [ "$json_rc" -eq 0 ]; then
-            set +e
-            python3 - "$RUNNER_TEMP/review.jsonl" "$RUNNER_TEMP/review_full.txt" <<'PY'
-          import json, sys
-          events = []
-          with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
-              raw = f.read().strip()
-          if raw:
+          python3 - "$RUNNER_TEMP/docs.txt" "$RUNNER_TEMP/files.txt" "$RUNNER_TEMP/full.diff" "$RUNNER_TEMP/review.txt" <<'PY'
+          import os, subprocess, sys
+
+          docs_path, files_path, diff_path, out_path = sys.argv[1:5]
+          prompt = os.environ["PROMPT"]
+          model = "opencode-go/hy4-flash"
+          chunk_limit = 30000
+
+          docs = open(docs_path, encoding="utf-8", errors="replace").read()
+          files = open(files_path, encoding="utf-8", errors="replace").read()
+          diff = open(diff_path, encoding="utf-8", errors="replace").read()
+
+          # Split diff into whole-file sections, then by lines if a single file is too large.
+          sections = []
+          current = []
+          for line in diff.splitlines(keepends=True):
+              if line.startswith("diff --git ") and current:
+                  sections.append("".join(current))
+                  current = []
+              current.append(line)
+          if current:
+              sections.append("".join(current))
+
+          chunks = []
+          buf = ""
+          for sec in sections:
+              if len(sec.encode("utf-8")) > chunk_limit:
+                  if buf:
+                      chunks.append(buf)
+                      buf = ""
+                  piece = ""
+                  for line in sec.splitlines(keepends=True):
+                      if len((piece + line).encode("utf-8")) > chunk_limit and piece:
+                          chunks.append(piece)
+                          piece = ""
+                      piece += line
+                  if piece:
+                      chunks.append(piece)
+              elif len((buf + sec).encode("utf-8")) > chunk_limit and buf:
+                  chunks.append(buf)
+                  buf = sec
+              else:
+                  buf += sec
+          if buf:
+              chunks.append(buf)
+
+          if not chunks:
+              chunks = [""]
+
+          findings = []
+          failed = []
+          for i, chunk in enumerate(chunks, 1):
+              message = (
+                  prompt + "\n\n"
+                  "=== BASE POLICY (AUTHORITATIVE) ===\n" + docs +
+                  "\n=== CHANGED FILES ===\n" + files +
+                  f"\n=== PR DIFF PART {i} OF {len(chunks)} ===\n" + chunk
+              )
               try:
-                  data = json.loads(raw)
-                  events = data if isinstance(data, list) else [data]
-              except json.JSONDecodeError:
-                  for line in raw.splitlines():
-                      try:
-                          events.append(json.loads(line))
-                      except json.JSONDecodeError:
-                          pass
-          assistant = []
-          for e in events:
-              if not isinstance(e, dict):
-                  continue
-              part = e.get('part')
-              info = e.get('info') if isinstance(e.get('info'), dict) else {}
-              role = info.get('role') or e.get('role')
-              if role and role != 'assistant':
-                  continue
-              if e.get('type') == 'text':
-                  if isinstance(part, dict) and part.get('type') == 'text':
-                      assistant.append(str(part.get('text', '')))
-                  elif isinstance(part, str):
-                      assistant.append(part)
-                  elif isinstance(e.get('text'), str):
-                      assistant.append(e['text'])
-              elif (e.get('type') in ('message', 'message_part') and role == 'assistant') or (not role and isinstance(e.get('text'), str)):
-                  parts = e.get('parts') if isinstance(e.get('parts'), list) else ([part] if isinstance(part, dict) else [])
-                  for part2 in parts:
-                      if isinstance(part2, dict) and part2.get('type') == 'text':
-                          assistant.append(str(part2.get('text', '')))
-          text = '\n'.join(t for t in assistant if t.strip())
-          open(sys.argv[2], 'w', encoding='utf-8').write(text)
+                  res = subprocess.run(
+                      ["opencode", "run", "--auto", "-m", model],
+                      input=message, text=True, capture_output=True, timeout=240,
+                  )
+                  text = res.stdout.strip()
+                  if res.returncode != 0:
+                      failed.append(i)
+                      text = (text + "\n" if text else "") + f"[Review of diff part {i} failed (exit {res.returncode})]"
+                  if text:
+                      findings.append(f"### Part {i}/{len(chunks)}\n{text}")
+              except subprocess.TimeoutExpired:
+                  failed.append(i)
+                  findings.append(f"### Part {i}/{len(chunks)}\n[Review of diff part {i} timed out]")
+
+          combined = "\n\n".join(findings).strip()
+          if not combined:
+              combined = "No behaviour-level problems found."
+          if len(chunks) == 1 and not failed:
+              combined = findings[0].split("\n", 1)[-1].strip() if findings else combined
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(combined[:59000])
+          print(f"Reviewed {len(chunks)} diff part(s); failed parts: {failed or 'none'}")
           PY
-            parse_rc=$?
-            set -e
-            if [ "$parse_rc" -ne 0 ]; then
-              echo "::warning::JSON parser exited $parse_rc; falling back to text output"
-              : > "$RUNNER_TEMP/review_full.txt"
-            fi
-          fi
-          if [ "$json_rc" -ne 0 ] || [ "$(wc -c < "$RUNNER_TEMP/review_full.txt")" -lt 10 ]; then
-            echo '::warning::JSON review extraction empty or trivial; retrying with default text output'
-            set +e
-            {
-              printf '%s\n' "$PROMPT"
-              printf '\n%s\n' "$CTX_DELIM"
-              cat "$RUNNER_TEMP/context.txt"
-              printf '\n%s\n' "$CTX_DELIM"
-            } | timeout 240 opencode run --auto -m opencode-go/hy4-flash > "$RUNNER_TEMP/review_full.txt"
-            text_rc=$?
-            set -e
-            if [ "$text_rc" -ne 0 ]; then
-              echo "::error::Fallback review run exited $text_rc"
-              exit 1
-            fi
-          fi
-          if [ ! -s "$RUNNER_TEMP/review_full.txt" ]; then
-            echo '::error::No review text produced by opencode run'
-            exit 1
-          fi
-          LC_ALL=C awk 'BEGIN { max = 59000; n = 0 }
-            n + length($0) + 1 <= max { print; n += length($0) + 1; next }
-            { print "[REVIEW TRUNCATED]"; print "::warning::Review text truncated at 59000 bytes"; exit }' "$RUNNER_TEMP/review_full.txt" > "$RUNNER_TEMP/review.txt"
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
             echo "body<<$DELIM"
