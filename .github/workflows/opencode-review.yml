@@ -31,11 +31,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Remove PR-local policy/config overrides
+      - name: Restore base policy docs and strip PR-local overrides
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          find . -path ./.git -prune -o -name AGENTS.md -print0 | xargs -0 -r rm -f
+          set -euo pipefail
+          find . -path ./.git -prune -o -name AGENTS.md -print0 | while IFS= read -r -d '' f; do
+            rel=${f#./}
+            if git cat-file -e "$BASE_SHA:$rel" 2>/dev/null; then
+              git show "$BASE_SHA:$rel" > "$f"
+            else
+              rm -f "$f"
+            fi
+          done
           rm -rf .opencode
           rm -f opencode.json opencode.jsonc .opencode.json
 
@@ -82,10 +93,14 @@ jobs:
             echo '::error::No review text produced by opencode run'
             exit 1
           fi
+          printf '%s\n' "$REVIEW" > "$RUNNER_TEMP/review_full.txt"
+          LC_ALL=C awk 'BEGIN { max = 59000; n = 0 }
+            n + length($0) + 1 <= max { print; n += length($0) + 1; next }
+            { print "[REVIEW TRUNCATED]"; exit }' "$RUNNER_TEMP/review_full.txt" > "$RUNNER_TEMP/review.txt"
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
             echo "body<<$DELIM"
-            printf '%s\n' "$REVIEW" | head -c 59000
+            cat "$RUNNER_TEMP/review.txt"
             echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
 
