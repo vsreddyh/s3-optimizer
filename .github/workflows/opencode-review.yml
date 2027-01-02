@@ -147,11 +147,18 @@ jobs:
                   if buf:
                       chunks.append(buf)
                       buf = ""
-                  piece = ""
-                  for line in sec.splitlines(keepends=True):
-                      if len((piece + line).encode("utf-8")) > chunk_limit and piece:
+                  sec_lines = sec.splitlines(keepends=True)
+                  header = ""
+                  for h in sec_lines[:6]:
+                      if h.startswith(("diff --git ", "index ", "--- ", "+++ ")):
+                          header += h
+                      else:
+                          break
+                  piece = header
+                  for line in sec_lines:
+                      if len((piece + line).encode("utf-8")) > chunk_limit and piece != header:
                           chunks.append(piece)
-                          piece = ""
+                          piece = header + "[continued]\n"
                       piece += line
                   if piece:
                       chunks.append(piece)
@@ -168,7 +175,8 @@ jobs:
 
           findings = []
           failed = []
-          for i, chunk in enumerate(chunks, 1):
+          def review_part(item):
+              i, chunk = item
               message = (
                   prompt + "\n\n"
                   "=== BASE POLICY (AUTHORITATIVE) ===\n" + docs +
@@ -182,13 +190,19 @@ jobs:
                   )
                   text = res.stdout.strip()
                   if res.returncode != 0:
-                      failed.append(i)
-                      text = (text + "\n" if text else "") + f"[Review of diff part {i} failed (exit {res.returncode})]"
-                  if text:
-                      findings.append(f"### Part {i}/{len(chunks)}\n{text}")
+                      return i, False, f"### Part {i}/{len(chunks)}\n[Review of diff part {i} failed (exit {res.returncode})]"
+                  return i, True, (f"### Part {i}/{len(chunks)}\n{text}" if text else "")
               except subprocess.TimeoutExpired:
-                  failed.append(i)
-                  findings.append(f"### Part {i}/{len(chunks)}\n[Review of diff part {i} timed out]")
+                  return i, False, f"### Part {i}/{len(chunks)}\n[Review of diff part {i} timed out]"
+
+          from concurrent.futures import ThreadPoolExecutor
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              for i, ok, text in pool.map(review_part, enumerate(chunks, 1)):
+                  if not ok:
+                      failed.append(i)
+                  if text:
+                      findings.append(text)
+          findings.sort(key=lambda t: int(t.split("Part ")[1].split("/")[0]))
 
           print(f"Reviewed {len(chunks)} diff part(s); failed parts: {failed or 'none'}")
           if failed:
@@ -200,8 +214,11 @@ jobs:
           combined = "\n\n".join(findings).strip()
           if len(chunks) == 1:
               combined = findings[0].split("\n", 1)[-1].strip()
+          if len(combined.encode("utf-8")) > 59000:
+              combined = combined[:58000] + "\n[REVIEW TRUNCATED — later findings omitted]"
+              print("::warning::Combined review truncated at 59000 bytes")
           with open(out_path, "w", encoding="utf-8") as f:
-              f.write(combined[:59000] + "\n")
+              f.write(combined + "\n")
           PY
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
           {
