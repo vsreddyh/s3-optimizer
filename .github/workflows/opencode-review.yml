@@ -196,7 +196,7 @@ jobs:
           if len(chunks) == 1 and not failed:
               combined = findings[0].split("\n", 1)[-1].strip() if findings else combined
           with open(out_path, "w", encoding="utf-8") as f:
-              f.write(combined[:59000])
+              f.write(combined[:59000] + "\n")
           print(f"Reviewed {len(chunks)} diff part(s); failed parts: {failed or 'none'}")
           PY
           DELIM="OPENCODE_REVIEW_$(date +%s%N)"
